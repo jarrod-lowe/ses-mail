@@ -58,7 +58,7 @@ domain                          = ["mail.example.com", "mail2.example.com"]
 email_retention_days            = 90
 alarm_sns_topic_arn             = "arn:aws:sns:ap-southeast-2:123456789012:AlarmTopic"
 alarm_email_count_threshold     = 100
-alarm_rejection_rate_threshold  = 50
+alarm_spam_count_threshold      = 10
 ```
 
 ### 2. Initialize Terraform
@@ -193,11 +193,13 @@ The dashboard shows:
 
 ### CloudWatch Alarms
 
-Three alarms are configured:
+The main alarms are:
 
-1. **High Email Volume**: Triggers if more than 100 emails are received in 5 minutes
-2. **High Spam Rate**: Triggers if spam rate exceeds 50%
-3. **Lambda Errors**: Triggers if Lambda has more than 5 errors in 5 minutes
+1. **High Email Volume**: Triggers if more than `alarm_email_count_threshold` emails are routed in each of two consecutive 5-minute periods
+2. **High Spam Count**: Triggers if more than `alarm_spam_count_threshold` spam emails are detected in an hour
+3. **Lambda Errors**: Triggers on any error in a monitored Lambda function
+4. **Queues**: Trigger on any dead letter queue message, or on messages waiting too long
+5. **SES Reputation**: Trigger if the bounce rate exceeds 5% or the complaint rate exceeds 0.1%
 
 All alarms send notifications to the configured SNS topic.
 

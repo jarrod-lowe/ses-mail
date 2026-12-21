@@ -21,7 +21,7 @@ variable "email_retention_days" {
 }
 
 variable "monitoring_enabled" {
-  description = "Enable CloudWatch alarms, dashboard, anomaly detectors and custom metrics. These cost money but are not needed for mail to flow. When false, no alarm notifications are sent."
+  description = "Enable CloudWatch alarms, dashboard and custom metrics. These cost money but are not needed for mail to flow. When false, no alarm notifications are sent."
   type        = bool
   default     = true
 }
@@ -37,10 +37,10 @@ variable "alarm_email_count_threshold" {
   default     = 100
 }
 
-variable "alarm_rejection_rate_threshold" {
-  description = "Threshold for rejection rate alarm (percentage)"
+variable "alarm_spam_count_threshold" {
+  description = "Threshold for spam count alarm (spam emails per hour)"
   type        = number
-  default     = 50
+  default     = 10
 }
 
 variable "dmarc_rua_prefix" {

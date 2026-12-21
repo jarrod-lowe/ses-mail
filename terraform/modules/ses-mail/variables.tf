@@ -27,7 +27,7 @@ variable "email_retention_days" {
 }
 
 variable "monitoring_enabled" {
-  description = "Enable CloudWatch alarms, dashboard, anomaly detectors and custom metrics. These cost money but are not needed for mail to flow. When false, no alarm notifications are sent."
+  description = "Enable CloudWatch alarms, dashboard and custom metrics. These cost money but are not needed for mail to flow. When false, no alarm notifications are sent."
   type        = bool
   default     = true
 }
@@ -43,10 +43,10 @@ variable "alarm_email_count_threshold" {
   default     = 100
 }
 
-variable "alarm_rejection_rate_threshold" {
-  description = "Threshold for rejection rate alarm (percentage)"
+variable "alarm_spam_count_threshold" {
+  description = "Threshold for spam count alarm (spam emails per hour)"
   type        = number
-  default     = 50
+  default     = 10
 }
 
 variable "mta_sts_mode" {
@@ -137,27 +137,6 @@ variable "join_existing_deployment" {
   description = "Name of existing environment to join (e.g., 'prod'). When set, this environment's rules will be added to the target environment's ruleset without activating its own ruleset. The target environment must be deployed first. Set to null for standalone deployment."
   type        = string
   default     = null
-}
-
-# ===========================
-# CloudWatch Anomaly Detection
-# ===========================
-
-variable "anomaly_detection_enabled" {
-  description = "Enable CloudWatch Log Anomaly Detection for Lambda functions. Uses ML to detect unusual patterns in logs. Cost: FREE (included with log ingestion)."
-  type        = bool
-  default     = true
-}
-
-variable "anomaly_detection_evaluation_frequency" {
-  description = "How often to evaluate log groups for anomalies (seconds). Valid values: 300 (5m), 900 (15m), 1800 (30m), 3600 (60m). Default: 900 (15m)."
-  type        = number
-  default     = 900
-
-  validation {
-    condition     = contains([300, 900, 1800, 3600], var.anomaly_detection_evaluation_frequency)
-    error_message = "Evaluation frequency must be one of: 300 (5m), 900 (15m), 1800 (30m), 3600 (60m)"
-  }
 }
 
 # ===========================

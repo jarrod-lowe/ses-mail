@@ -26,14 +26,14 @@ monitoring_enabled = false # default: true
 
 When `false`:
 
-- All CloudWatch alarms, the dashboard, log metric filters and log anomaly detectors are removed
+- All CloudWatch alarms and the dashboard are removed
 - Lambdas and Step Functions stop publishing custom metrics (`METRICS_ENABLED=false`)
 - SES configuration set reputation metrics are turned off
 - **Nothing alerts you if Google rejects the OAuth token.** Mail waits in the retry queue
 
 Logs, saved Logs Insights queries, X-Ray tracing, the hourly canary, DLQs and retries are unaffected. Canary results are visible in the Step Function execution history.
 
-Monitoring is off in the test environment, so the dashboard, metric and alarm instructions in these docs do not apply there unless it is turned back on. Anomaly detectors need 2-4 weeks to relearn after being re-enabled.
+Monitoring is off in the test environment, so the dashboard, metric and alarm instructions in these docs do not apply there unless it is turned back on.
 
 ## CloudWatch Dashboard
 
