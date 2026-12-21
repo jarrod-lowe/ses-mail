@@ -377,23 +377,23 @@ Four widgets added to existing `ses-mail-dashboard-{environment}`:
 
 #### CloudWatch Alarms
 
-**High Bounce Rate Alarm**:
+**SES Reputation Bounce Rate Alarm** (`ses-mail-reputation-bounce-rate-{env}`):
 
-- **Metric**: `(OutboundBounce / OutboundSend) * 100`
+- **Metric**: `AWS/SES` `Reputation.BounceRate`
 - **Threshold**: 5%
-- **Evaluation**: 2 consecutive 5-minute periods
-- **Datapoints**: 2 out of 2
+- **Evaluation**: 1 period of 5 minutes
 - **Action**: SNS topic notification
 - **Rationale**: Industry standard; sustained >10% risks SES suspension
 
-**High Complaint Rate Alarm**:
+**SES Reputation Complaint Rate Alarm** (`ses-mail-reputation-complaint-rate-{env}`):
 
-- **Metric**: `(OutboundComplaint / OutboundSend) * 100`
+- **Metric**: `AWS/SES` `Reputation.ComplaintRate`
 - **Threshold**: 0.1%
-- **Evaluation**: 2 consecutive 5-minute periods
-- **Datapoints**: 2 out of 2
+- **Evaluation**: 1 period of 5 minutes
 - **Action**: SNS topic notification
 - **Severity**: CRITICAL - AWS may suspend account above 0.1%
+
+There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint` metrics to `OutboundSend`. Bounces and complaints can arrive long after the send, so they rarely fall in the same period.
 
 ### Data Flow
 
@@ -420,7 +420,7 @@ Four widgets added to existing `ses-mail-dashboard-{environment}`:
 4. **Metrics Aggregation** (t=real-time)
    - CloudWatch aggregates metrics by period (5min default)
    - Dashboard updates every minute
-   - Alarms evaluate every 5 minutes (2 datapoints required)
+   - SES reputation alarms evaluate every 5 minutes
 
 ### Design Decisions
 
@@ -927,7 +927,7 @@ Entity types stored in same table using generic PK/SK:
 
 ### Amazon CloudWatch
 
-Alarms, the dashboard, anomaly detection and custom metrics are optional, controlled by `monitoring_enabled` (off in test). See [MONITORING.md](MONITORING.md#enabling-and-disabling-monitoring).
+Alarms, the dashboard and custom metrics are optional, controlled by `monitoring_enabled` (off in test). See [MONITORING.md](MONITORING.md#enabling-and-disabling-monitoring).
 
 **Dashboard:** `ses-mail-dashboard-{env}`
 
@@ -958,7 +958,6 @@ Alarms, the dashboard, anomaly detection and custom metrics are optional, contro
    - `ses-mail-canary-failure-detected-{env}`: Any canary test failure
    - `ses-mail-canary-monitor-errors-{env}`: Monitoring system errors
    - `ses-mail-canary-monitor-stepfunction-failed-{env}`: Step Function execution failures
-   - Canary lambda anomaly detection alarms (HIGH and MEDIUM severity)
 
 **Log Groups:**
 
@@ -978,49 +977,6 @@ Alarms, the dashboard, anomaly detection and custom metrics are optional, contro
 - JSON format
 - Correlation IDs for tracing
 - Log levels: DEBUG, INFO, WARNING, ERROR
-
-**Log Anomaly Detection:**
-
-- Machine learning-based pattern analysis on 5 Lambda log groups
-- Detectors: router-enrichment, gmail-forwarder, bouncer, smtp-credential-manager, outbound-metrics-publisher
-- Evaluation frequency: 15 minutes
-- Anomaly visibility: 7 days
-- Cost: FREE (included with log ingestion)
-- Learning period: 2-4 weeks to establish baseline patterns
-- Status: TRAINING → ANALYZING → ACTIVE
-
-**Published Metrics:**
-
-- Namespace: `AWS/Logs`
-- Metric Name: `AnomalyCount`
-- Dimensions: `LogAnomalyDetector` (detector name), `LogAnomalyPriority` (LOW/MEDIUM/HIGH)
-- Available for CloudWatch alarms and dashboards
-
-**CloudWatch Alarms:**
-
-- 10 alarms configured (5 HIGH severity, 5 MEDIUM severity)
-- Threshold: 0 (alert on any anomaly at configured severity)
-- Evaluation period: 15 minutes
-- Actions: SNS notifications via existing alarm topic
-- Naming: `ses-mail-{function}-anomaly-{severity}-{env}` (severity: high or medium)
-
-**Alarm Coverage:**
-
-| Lambda Function | HIGH Alarm | MEDIUM Alarm |
-| ---------------- | ----------- | -------------- |
-| Router Enrichment | `ses-mail-router-anomaly-high-{env}` | `ses-mail-router-anomaly-medium-{env}` |
-| Gmail Forwarder | `ses-mail-gmail-forwarder-anomaly-high-{env}` | `ses-mail-gmail-forwarder-anomaly-medium-{env}` |
-| Bouncer | `ses-mail-bouncer-anomaly-high-{env}` | `ses-mail-bouncer-anomaly-medium-{env}` |
-| SMTP Credential Manager | `ses-mail-smtp-credential-manager-anomaly-high-{env}` | `ses-mail-smtp-credential-manager-anomaly-medium-{env}` |
-| Outbound Metrics Publisher | `ses-mail-outbound-metrics-publisher-anomaly-high-{env}` | `ses-mail-outbound-metrics-publisher-anomaly-medium-{env}` |
-
-**Benefits:**
-
-- Detects unusual error patterns not caught by threshold-based alarms
-- Identifies changes in log volume, structure, or application behavior
-- Provides early warning of emerging issues before threshold breach
-- Automatic notifications for HIGH severity anomalies
-- Aids incident investigation with pattern-based context
 
 ### AWS X-Ray
 

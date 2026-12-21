@@ -221,36 +221,6 @@ resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_failed" {
   }
 }
 
-# CloudWatch alarm for Step Function execution timeouts
-resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_timeout" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-stepfunction-retry-processor-timeout-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "ExecutionsTimedOut"
-  namespace           = "AWS/States"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  alarm_description   = "Alert when Step Function retry processor execution times out"
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    StateMachineArn = aws_sfn_state_machine.retry_processor.arn
-  }
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-
-  tags = {
-    Name        = "ses-mail-stepfunction-retry-processor-timeout-${var.environment}"
-    Environment = var.environment
-    Service     = "ses-mail"
-    Purpose     = "Alert on Step Function retry processor timeouts"
-  }
-}
-
 # CloudWatch alarm for Step Function throttled executions
 resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_throttled" {
   count = var.monitoring_enabled ? 1 : 0

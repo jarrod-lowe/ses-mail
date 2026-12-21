@@ -320,7 +320,7 @@ resource "aws_sqs_queue_policy" "bouncer_eventbridge" {
 }
 
 # ===========================
-# CloudWatch Alarms for EventBridge
+# CloudWatch Logs for EventBridge
 # ===========================
 
 # CloudWatch log group for EventBridge Event Bus
@@ -341,88 +341,6 @@ resource "aws_cloudwatch_log_resource_policy" "eventbridge_logs" {
   policy_name = "ses-mail-eventbridge-logs-${var.environment}"
 
   policy_document = data.aws_iam_policy_document.cloudwatch_logs_eventbridge_access.json
-}
-
-# CloudWatch metric filter for EventBridge rule failures (Gmail forwarder)
-resource "aws_cloudwatch_log_metric_filter" "eventbridge_gmail_failures" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  depends_on     = [aws_cloudwatch_log_group.eventbridge_logs]
-  name           = "ses-mail-eventbridge-gmail-failures-${var.environment}"
-  log_group_name = "/aws/events/${aws_cloudwatch_event_bus.email_routing.name}"
-  pattern        = "[time, request_id, event_id, rule_name=${aws_cloudwatch_event_rule.gmail_forwarder.name}, ...]"
-
-  metric_transformation {
-    name      = "EventBridgeGmailRuleFailures"
-    namespace = "SESMail/${var.environment}"
-    value     = "1"
-    unit      = "Count"
-  }
-}
-
-# CloudWatch alarm for EventBridge Gmail forwarder rule failures
-resource "aws_cloudwatch_metric_alarm" "eventbridge_gmail_failures" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-eventbridge-gmail-failures-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "EventBridgeGmailRuleFailures"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  alarm_description   = "Alert when EventBridge Gmail forwarder rule fails to deliver events"
-  alarm_actions       = [var.alarm_sns_topic_arn]
-  ok_actions          = [var.alarm_sns_topic_arn]
-  treat_missing_data  = "notBreaching"
-
-  tags = {
-    Name        = "ses-mail-eventbridge-gmail-failures-${var.environment}"
-    Environment = var.environment
-    Service     = "ses-mail"
-  }
-}
-
-# CloudWatch metric filter for EventBridge rule failures (Bouncer)
-resource "aws_cloudwatch_log_metric_filter" "eventbridge_bouncer_failures" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  depends_on     = [aws_cloudwatch_log_group.eventbridge_logs]
-  name           = "ses-mail-eventbridge-bouncer-failures-${var.environment}"
-  log_group_name = "/aws/events/${aws_cloudwatch_event_bus.email_routing.name}"
-  pattern        = "[time, request_id, event_id, rule_name=${aws_cloudwatch_event_rule.bouncer.name}, ...]"
-
-  metric_transformation {
-    name      = "EventBridgeBouncerRuleFailures"
-    namespace = "SESMail/${var.environment}"
-    value     = "1"
-    unit      = "Count"
-  }
-}
-
-# CloudWatch alarm for EventBridge bouncer rule failures
-resource "aws_cloudwatch_metric_alarm" "eventbridge_bouncer_failures" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-eventbridge-bouncer-failures-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "EventBridgeBouncerRuleFailures"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  alarm_description   = "Alert when EventBridge bouncer rule fails to deliver events"
-  alarm_actions       = [var.alarm_sns_topic_arn]
-  ok_actions          = [var.alarm_sns_topic_arn]
-  treat_missing_data  = "notBreaching"
-
-  tags = {
-    Name        = "ses-mail-eventbridge-bouncer-failures-${var.environment}"
-    Environment = var.environment
-    Service     = "ses-mail"
-  }
 }
 
 # ===========================

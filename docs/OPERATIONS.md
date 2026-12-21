@@ -10,7 +10,6 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
-- [Log Anomaly Detection](#log-anomaly-detection)
 - [Monitoring, Troubleshooting, and Recovery](#monitoring-troubleshooting-and-recovery) - See [MONITORING.md](MONITORING.md) and [RECOVERY.md](RECOVERY.md)
 - [Backup and Recovery](#backup-and-recovery)
 - [Best Practices](#best-practices)
@@ -807,14 +806,14 @@ Two alarms monitor sender reputation:
 **High Bounce Rate Alarm:**
 
 - **Threshold**: 5% (industry standard warning level)
-- **Evaluation**: 2 consecutive 5-minute periods
+- **Evaluation**: 1 period of 5 minutes, using the SES reputation metric
 - **Action**: SNS notification to alarm topic
 - **Impact**: Sustained >10% bounce rate can result in SES sending suspension
 
 **High Complaint Rate Alarm:**
 
 - **Threshold**: 0.1% (AWS SES account health threshold)
-- **Evaluation**: 2 consecutive 5-minute periods
+- **Evaluation**: 1 period of 5 minutes, using the SES reputation metric
 - **Action**: SNS notification to alarm topic
 - **Severity**: CRITICAL - AWS may suspend account above 0.1%
 
@@ -824,8 +823,8 @@ Two alarms monitor sender reputation:
 AWS_PROFILE=ses-mail aws cloudwatch describe-alarms \
   --region ap-southeast-2 \
   --alarm-names \
-    ses-mail-outbound-high-bounce-rate-test \
-    ses-mail-outbound-high-complaint-rate-test
+    ses-mail-reputation-bounce-rate-test \
+    ses-mail-reputation-complaint-rate-test
 ```
 
 ### Testing Outbound Metrics
@@ -1025,7 +1024,6 @@ AWS_PROFILE=ses-mail aws cloudwatch describe-alarms \
 - `canary-failure-detected`: Canary test failed (email not delivered or error occurred)
 - `canary-monitor-errors`: Monitoring system issue (DynamoDB query failed, record missing, status still 'sent' after 90s)
 - `canary-monitor-stepfunction-failed`: Step Function execution failed
-- `canary-anomaly-{high|medium}`: Unusual patterns detected in canary lambda logs
 
 #### Step 2: Review Recent Step Function Executions
 
@@ -1331,207 +1329,6 @@ AWS_PROFILE=ses-mail aws events enable-rule \
 4. **Baseline processing time**: Establish normal latency baseline (typically 5-10s), alert on sustained increases
 5. **Test after changes**: After infrastructure changes, manually trigger canary to validate
 6. **Don't ignore monitor errors**: CanaryMonitorErrors often indicate infrastructure issues (DynamoDB, IAM, EventBridge)
-
-## Log Anomaly Detection
-
-CloudWatch Log Anomaly Detection uses machine learning to automatically identify unusual patterns in Lambda function logs. The system monitors 5 critical Lambda functions for unexpected behavior.
-
-### Configured Detectors
-
-Anomaly detection is enabled for the following Lambda functions:
-
-- **Router Enrichment** - DynamoDB lookups and routing decisions
-- **Gmail Forwarder** - Gmail API integration and email forwarding
-- **Bouncer** - Email bounce handling
-- **SMTP Credential Manager** - Security-sensitive IAM operations
-- **Outbound Metrics Publisher** - SES reputation tracking
-
-**Configuration:**
-
-- Evaluation frequency: 15 minutes
-- Anomaly visibility: 7 days
-- Alarms: HIGH and MEDIUM severity anomalies trigger SNS notifications
-
-**Cost:** FREE - anomaly detection is included with log ingestion, no additional charges.
-
-### Viewing Anomalies
-
-**AWS Console:**
-
-1. Navigate to: CloudWatch → Logs → Anomaly detection → Anomalies
-2. Filter by time range or detector name (e.g., `ses-mail-router-enrichment-test`)
-3. Click an anomaly to view affected log entries and patterns
-
-**CLI:**
-
-```bash
-# List all anomaly detectors
-AWS_PROFILE=ses-mail aws logs list-log-anomaly-detectors \
-  --region ap-southeast-2
-
-# List anomalies for specific detector
-AWS_PROFILE=ses-mail aws logs list-anomalies \
-  --anomaly-detector-arn <detector-arn> \
-  --region ap-southeast-2
-```
-
-### Anomaly Severity Levels
-
-Anomalies are automatically assigned severity based on log keywords and deviation from baseline:
-
-| Severity | Alarms | Description | Recommended Action |
-| -------- | ------ | ----------- | ------------------ |
-| **LOW** | None | Minor deviation from learned patterns | Monitor, no immediate action required |
-| **MEDIUM** | Enabled | Moderate deviation, may indicate emerging issue | Review logs within 4 hours, check for patterns |
-| **HIGH** | Enabled | Significant deviation, likely indicates real issue | Investigate immediately, cross-reference with metrics/alarms |
-
-### Responding to Anomaly Alarms
-
-When you receive an anomaly detection alarm notification:
-
-#### 1. Check Alarm Severity
-
-- Alarm name indicates severity: `ses-mail-{function}-anomaly-{high|medium}-{env}`
-- HIGH: Requires immediate investigation
-- MEDIUM: Review within 4 hours
-
-#### 2. View Anomaly in CloudWatch Console
-
-- Navigate to: CloudWatch → Logs → Anomaly detection → Anomalies
-- Click detector name from alarm (e.g., `ses-mail-router-enrichment-test`)
-- Review affected log entries and deviation score
-- Examine timeline to understand pattern changes
-
-#### 3. Cross-Reference with Metrics
-
-- Check CloudWatch Dashboard for concurrent spikes/errors
-- Review Lambda error rates and duration metrics
-- Look for correlation with other alarms
-
-#### 4. Investigate Root Cause
-
-- Examine affected log entries for error patterns
-- Check X-Ray traces for failed requests (if available)
-- Review recent deployments or configuration changes
-- Compare with baseline behavior from previous days
-
-#### 5. Take Action
-
-- **HIGH severity**: Immediate investigation and remediation required
-- **MEDIUM severity**: Schedule investigation within 4 hours, monitor for escalation
-- Document findings and resolution steps
-- Update routing rules or configuration if needed
-
-**Note:** During the 2-4 week learning period after deployment, anomaly detectors may produce false positives as they establish baseline patterns. Review these carefully but don't be alarmed by occasional false alerts during this period.
-
-### Understanding Anomaly Detection
-
-**Learning Period:** Detectors require 2-4 weeks to establish baseline patterns before accurate anomaly detection. New detectors will show status `TRAINING` or `ANALYZING` initially.
-
-**What Gets Flagged:**
-
-- Previously unseen log patterns (new error types)
-- Significant changes in log volume or frequency
-- New values for variable fields (IP addresses, resource IDs, error codes)
-- Large deviations from expected token values
-
-**Integration with Existing Monitoring:**
-
-Anomaly detection complements but doesn't replace existing alarms:
-
-- **Existing Alarms**: Threshold-based, immediate alerts (Lambda errors > 0, high email volume)
-- **Anomaly Detection**: Pattern-based, analytical insights (unusual error patterns, emerging issues)
-
-Use anomaly detection to:
-
-- Identify subtle issues before they trigger threshold alarms
-- Investigate context during incident analysis
-- Detect changes in log structure or application behavior
-
-### Troubleshooting
-
-**Detector stuck in "TRAINING" status:**
-
-- Requires minimum log traffic (~10 events/hour) to train
-- Wait full 2-4 weeks before expecting "ACTIVE" or "ANALYZING" status
-- Verify log group has sufficient data
-
-**No anomalies detected:**
-
-- Good sign - indicates stable, healthy system
-- Validate with intentional error injection to confirm detector is working
-- Check detector status is "ACTIVE" or "ANALYZING" (not "TRAINING")
-
-**Too many false positives:**
-
-- Normal during initial learning period (first 2-4 weeks)
-- After learning, consider:
-  - Reviewing what patterns are "normal" for your workload
-  - Suppressing specific recurring false positives in the console
-  - Waiting longer for model refinement
-
-### Anomaly Detection Alarms
-
-CloudWatch alarms automatically trigger SNS notifications when HIGH severity anomalies are detected.
-
-**Alarm Configuration:**
-
-- Triggers on any HIGH severity anomaly (threshold: 0)
-- Evaluates every 15 minutes
-- Sends notifications via existing alarm SNS topic
-- One alarm per detector (5 total)
-
-**Alarm Names:**
-
-- `ses-mail-router-anomaly-high-{env}`
-- `ses-mail-gmail-forwarder-anomaly-high-{env}`
-- `ses-mail-bouncer-anomaly-high-{env}`
-- `ses-mail-smtp-credential-manager-anomaly-high-{env}`
-- `ses-mail-outbound-metrics-publisher-anomaly-high-{env}`
-
-**Check alarm status:**
-
-```bash
-AWS_PROFILE=ses-mail aws cloudwatch describe-alarms \
-  --region ap-southeast-2 \
-  --alarm-name-prefix ses-mail-router-anomaly
-```
-
-**Expected behavior:**
-
-- During learning period (2-4 weeks): May trigger frequently due to false positives
-- After learning: Should only trigger on genuine unusual patterns
-- Alarms can be muted temporarily via CloudWatch console if needed
-
-**Responding to alarm notifications:**
-
-1. Check CloudWatch console for anomaly details (navigate to Logs → Anomaly detection → Anomalies)
-2. Review affected log entries to understand the pattern
-3. Cross-reference with other metrics and alarms
-4. If false positive: Suppress the specific anomaly pattern in console
-5. If genuine issue: Investigate and resolve the underlying cause
-
-### Disabling Anomaly Detection
-
-To temporarily disable without destroying detectors:
-
-```hcl
-# In terraform.tfvars or as environment variable
-anomaly_detection_enabled = false
-```
-
-Then redeploy:
-
-```bash
-AWS_PROFILE=ses-mail make apply ENV=test >/dev/null
-```
-
-To adjust evaluation frequency (cost optimization):
-
-```hcl
-# Valid values: 300 (5m), 900 (15m), 1800 (30m), 3600 (60m)
-anomaly_detection_evaluation_frequency = 1800  # 30 minutes
-```
 
 ## Monitoring, Troubleshooting, and Recovery
 

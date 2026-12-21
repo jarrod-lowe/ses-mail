@@ -725,7 +725,7 @@ resource "aws_cloudwatch_metric_alarm" "high_email_volume" {
   alarm_name          = "ses-mail-high-email-volume-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
-  metric_name         = "EmailsAccepted"
+  metric_name         = "RouterEnrichmentSuccess"
   namespace           = "SESMail/${var.environment}"
   period              = 300
   statistic           = "Sum"
@@ -737,43 +737,21 @@ resource "aws_cloudwatch_metric_alarm" "high_email_volume" {
   ok_actions    = [var.alarm_sns_topic_arn]
 }
 
-# CloudWatch Alarm for high spam rate
-resource "aws_cloudwatch_metric_alarm" "high_spam_rate" {
+# CloudWatch Alarm for high spam volume
+# Uses a count, not a rate: at low volume a single spam email would be a 100% rate
+resource "aws_cloudwatch_metric_alarm" "high_spam_count" {
   count = var.monitoring_enabled ? 1 : 0
 
-  alarm_name          = "ses-mail-high-spam-rate-${var.environment}"
+  alarm_name          = "ses-mail-high-spam-count-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  threshold           = var.alarm_rejection_rate_threshold
-  alarm_description   = "Alert when spam detection rate is high (${var.environment})"
+  evaluation_periods  = 1
+  metric_name         = "SpamDetected"
+  namespace           = "SESMail/${var.environment}"
+  period              = 3600 # 1 hour
+  statistic           = "Sum"
+  threshold           = var.alarm_spam_count_threshold
+  alarm_description   = "Alert when the number of spam emails detected in an hour exceeds threshold (${var.environment})"
   treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "spam_rate"
-    expression  = "(spam / accepted) * 100"
-    label       = "Spam Rate (%)"
-    return_data = true
-  }
-
-  metric_query {
-    id = "spam"
-    metric {
-      metric_name = "EmailsSpam"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
-
-  metric_query {
-    id = "accepted"
-    metric {
-      metric_name = "EmailsAccepted"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
 
   alarm_actions = [var.alarm_sns_topic_arn]
   ok_actions    = [var.alarm_sns_topic_arn]
@@ -842,6 +820,29 @@ resource "aws_cloudwatch_metric_alarm" "lambda_bouncer_errors" {
 
   dimensions = {
     FunctionName = aws_lambda_function.bouncer.function_name
+  }
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+}
+
+# CloudWatch Alarm for outbound metrics publisher Lambda errors
+resource "aws_cloudwatch_metric_alarm" "lambda_outbound_metrics_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-lambda-outbound-metrics-errors-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when outbound metrics publisher Lambda function has errors (${var.environment})"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = aws_lambda_function.outbound_metrics_publisher.function_name
   }
 
   alarm_actions = [var.alarm_sns_topic_arn]
@@ -954,89 +955,8 @@ resource "aws_cloudwatch_metric_alarm" "s3_tagging_failures" {
 # Outbound Email Metric Alarms
 # ===========================
 
-# CloudWatch Alarm for high outbound bounce rate
-resource "aws_cloudwatch_metric_alarm" "outbound_high_bounce_rate" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-outbound-high-bounce-rate-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  threshold           = 5.0 # 5% bounce rate
-  alarm_description   = "Alert when outbound email bounce rate exceeds 5% (${var.environment}). High bounce rates harm sender reputation and may lead to account suspension."
-  treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "bounce_rate"
-    expression  = "(bounce / send) * 100"
-    label       = "Bounce Rate (%)"
-    return_data = true
-  }
-
-  metric_query {
-    id = "bounce"
-    metric {
-      metric_name = "OutboundBounce"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
-
-  metric_query {
-    id = "send"
-    metric {
-      metric_name = "OutboundSend"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# CloudWatch Alarm for high outbound complaint rate (CRITICAL)
-resource "aws_cloudwatch_metric_alarm" "outbound_high_complaint_rate" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-outbound-high-complaint-rate-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 2
-  threshold           = 0.1 # 0.1% complaint rate
-  alarm_description   = "CRITICAL: Outbound email complaint rate exceeds 0.1% (${var.environment}). Risk of SES account suspension! Investigate immediately."
-  treat_missing_data  = "notBreaching"
-
-  metric_query {
-    id          = "complaint_rate"
-    expression  = "(complaint / send) * 100"
-    label       = "Complaint Rate (%)"
-    return_data = true
-  }
-
-  metric_query {
-    id = "complaint"
-    metric {
-      metric_name = "OutboundComplaint"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
-
-  metric_query {
-    id = "send"
-    metric {
-      metric_name = "OutboundSend"
-      namespace   = "SESMail/${var.environment}"
-      period      = 300
-      stat        = "Sum"
-    }
-  }
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
+# These use the SES reputation metrics rather than our own OutboundBounce/OutboundSend
+# ratio: bounces and complaints often arrive long after the send they relate to.
 
 # CloudWatch Alarm for SES reputation bounce rate (native AWS metric)
 resource "aws_cloudwatch_metric_alarm" "ses_reputation_bounce" {
