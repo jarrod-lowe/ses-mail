@@ -37,6 +37,7 @@ RETRY_QUEUE_URL = os.environ.get('RETRY_QUEUE_URL')
 DYNAMODB_TABLE_NAME = os.environ.get('DYNAMODB_TABLE_NAME')
 CANARY_GMAIL_LABEL = os.environ.get('CANARY_GMAIL_LABEL')  # Required for canary: Gmail label name
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 S3_PREFIX = 'emails'  # Hardcoded to match ses.tf configuration
 GMAIL_USER_ID = 'me'
 DEFAULT_LABEL_IDS = ['INBOX', 'UNREAD']
@@ -968,6 +969,9 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
         success_count: Number of successfully forwarded emails
         failure_count: Number of failed forwards
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 

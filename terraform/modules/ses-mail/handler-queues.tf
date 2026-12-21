@@ -43,6 +43,8 @@ resource "aws_sqs_queue" "gmail_forwarder" {
 
 # CloudWatch alarm for Gmail forwarder DLQ messages
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_dlq_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-dlq-messages-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -70,6 +72,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_dlq_alarm" {
 
 # CloudWatch alarm for Gmail forwarder queue age (messages waiting too long)
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_queue_age_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-queue-age-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -140,6 +144,8 @@ resource "aws_sqs_queue" "gmail_forwarder_retry" {
 
 # CloudWatch alarm for Gmail forwarder retry DLQ messages
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_retry_dlq_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-retry-dlq-messages-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -167,6 +173,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_retry_dlq_alarm" {
 
 # CloudWatch alarm for Gmail forwarder retry queue age (messages waiting too long)
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_retry_queue_age_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-retry-queue-age-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -194,6 +202,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_retry_queue_age_alarm" {
 
 # CloudWatch alarm for Gmail forwarder retry queue depth (messages pending retry)
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_retry_queue_depth_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-retry-queue-depth-${var.environment}"
   comparison_operator = "GreaterThanOrEqualToThreshold"
   evaluation_periods  = 1
@@ -264,6 +274,8 @@ resource "aws_sqs_queue" "bouncer" {
 
 # CloudWatch alarm for bouncer DLQ messages
 resource "aws_cloudwatch_metric_alarm" "bouncer_dlq_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-bouncer-dlq-messages-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -291,6 +303,8 @@ resource "aws_cloudwatch_metric_alarm" "bouncer_dlq_alarm" {
 
 # CloudWatch alarm for bouncer queue age (messages waiting too long)
 resource "aws_cloudwatch_metric_alarm" "bouncer_queue_age_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-bouncer-queue-age-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2

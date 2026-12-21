@@ -949,6 +949,8 @@ Entity types stored in same table using generic PK/SK:
 
 ### Amazon CloudWatch
 
+Alarms, the dashboard, anomaly detection and custom metrics are optional, controlled by `monitoring_enabled` (off in test). See [MONITORING.md](MONITORING.md#enabling-and-disabling-monitoring).
+
 **Dashboard:** `ses-mail-dashboard-{env}`
 
 **Widgets:**

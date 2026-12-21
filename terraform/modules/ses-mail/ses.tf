@@ -90,7 +90,7 @@ resource "aws_ses_configuration_set" "outbound" {
   name = "ses-mail-outbound-${var.environment}"
 
   # Enable reputation metrics tracking (bounce/complaint rates)
-  reputation_metrics_enabled = true
+  reputation_metrics_enabled = var.monitoring_enabled
 
   # Enable email sending through this configuration set
   sending_enabled = true

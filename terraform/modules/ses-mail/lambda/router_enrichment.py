@@ -26,6 +26,7 @@ logger = Logger(service="ses-mail-router-enrichment")
 # Environment configuration
 DYNAMODB_TABLE_NAME = os.environ.get('DYNAMODB_TABLE_NAME')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 EVENT_BUS_NAME = f"ses-mail-email-routing-{ENVIRONMENT}"
 
 # S3 tag value for empty/missing fields
@@ -189,6 +190,9 @@ def publish_spam_metrics(spam_counts: Dict[str, int]) -> None:
     Args:
         spam_counts: Dictionary with counts for each security verdict reason
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 
@@ -222,6 +226,9 @@ def publish_spam_metrics(spam_counts: Dict[str, int]) -> None:
 
 def publish_s3_tagging_failure_metric() -> None:
     """Publish CloudWatch metric when S3 tagging fails."""
+    if not METRICS_ENABLED:
+        return
+
     try:
         cloudwatch.put_metric_data(
             Namespace=f'SESMail/{ENVIRONMENT}',
@@ -817,6 +824,9 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
         success_count: Number of successfully enriched messages
         failure_count: Number of failed enrichments (using fallback)
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 

@@ -371,5 +371,19 @@ class TestSanitizeTagValue:
         assert '.' in result
 
 
+class TestMetricsEnabled:
+    """Test that METRICS_ENABLED controls custom metric publishing."""
+
+    @pytest.mark.parametrize('enabled', [True, False])
+    def test_metrics_only_published_when_enabled(self, router, monkeypatch, enabled):
+        monkeypatch.setattr(router, 'METRICS_ENABLED', enabled)
+
+        router.publish_metrics(1, 1)
+        router.publish_spam_metrics({'spam': 1})
+        router.publish_s3_tagging_failure_metric()
+
+        assert router.cloudwatch.put_metric_data.call_count == (3 if enabled else 0)
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

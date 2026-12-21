@@ -239,6 +239,7 @@ resource "aws_lambda_function" "jmap_deliverer" {
       JMAP_API_URL_PARAMETER = "/jmap-service-core/${var.jmap_deployment}/api-gateway-invoke-url"
       EMAIL_BUCKET           = aws_s3_bucket.email_storage.id
       ENVIRONMENT            = var.environment
+      METRICS_ENABLED        = tostring(var.monitoring_enabled)
     }
   }
 
@@ -438,7 +439,8 @@ resource "aws_iam_role_policy" "lambda_jmap_deliverer_cloudwatch_metrics" {
 
 # CloudWatch alarm for JMAP deliverer DLQ messages
 resource "aws_cloudwatch_metric_alarm" "jmap_deliverer_dlq_alarm" {
-  count               = var.jmap_deployment != null ? 1 : 0
+  count = var.monitoring_enabled && var.jmap_deployment != null ? 1 : 0
+
   alarm_name          = "ses-mail-jmap-deliverer-dlq-messages-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -466,7 +468,8 @@ resource "aws_cloudwatch_metric_alarm" "jmap_deliverer_dlq_alarm" {
 
 # CloudWatch alarm for JMAP deliverer queue age (messages waiting too long)
 resource "aws_cloudwatch_metric_alarm" "jmap_deliverer_queue_age_alarm" {
-  count               = var.jmap_deployment != null ? 1 : 0
+  count = var.monitoring_enabled && var.jmap_deployment != null ? 1 : 0
+
   alarm_name          = "ses-mail-jmap-deliverer-queue-age-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -494,7 +497,8 @@ resource "aws_cloudwatch_metric_alarm" "jmap_deliverer_queue_age_alarm" {
 
 # CloudWatch Alarm for JMAP deliverer Lambda errors
 resource "aws_cloudwatch_metric_alarm" "lambda_jmap_deliverer_errors" {
-  count               = var.jmap_deployment != null ? 1 : 0
+  count = var.monitoring_enabled && var.jmap_deployment != null ? 1 : 0
+
   alarm_name          = "ses-mail-lambda-jmap-deliverer-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -516,7 +520,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_jmap_deliverer_errors" {
 
 # CloudWatch Alarm for JMAP deliverer failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "jmap_deliverer_failures" {
-  count               = var.jmap_deployment != null ? 1 : 0
+  count = var.monitoring_enabled && var.jmap_deployment != null ? 1 : 0
+
   alarm_name          = "ses-mail-jmap-deliverer-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1

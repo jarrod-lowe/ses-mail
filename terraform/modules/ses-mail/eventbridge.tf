@@ -1,5 +1,7 @@
 # CloudWatch alarm for missing canary Step Function invocations (ExecutionsStarted)
 resource "aws_cloudwatch_metric_alarm" "canary_schedule_missing" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-canary-schedule-missing-${var.environment}"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 1
@@ -344,6 +346,8 @@ resource "aws_cloudwatch_log_resource_policy" "eventbridge_logs" {
 
 # CloudWatch metric filter for EventBridge rule failures (Gmail forwarder)
 resource "aws_cloudwatch_log_metric_filter" "eventbridge_gmail_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   depends_on     = [aws_cloudwatch_log_group.eventbridge_logs]
   name           = "ses-mail-eventbridge-gmail-failures-${var.environment}"
   log_group_name = "/aws/events/${aws_cloudwatch_event_bus.email_routing.name}"
@@ -359,6 +363,8 @@ resource "aws_cloudwatch_log_metric_filter" "eventbridge_gmail_failures" {
 
 # CloudWatch alarm for EventBridge Gmail forwarder rule failures
 resource "aws_cloudwatch_metric_alarm" "eventbridge_gmail_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-eventbridge-gmail-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -381,6 +387,8 @@ resource "aws_cloudwatch_metric_alarm" "eventbridge_gmail_failures" {
 
 # CloudWatch metric filter for EventBridge rule failures (Bouncer)
 resource "aws_cloudwatch_log_metric_filter" "eventbridge_bouncer_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   depends_on     = [aws_cloudwatch_log_group.eventbridge_logs]
   name           = "ses-mail-eventbridge-bouncer-failures-${var.environment}"
   log_group_name = "/aws/events/${aws_cloudwatch_event_bus.email_routing.name}"
@@ -396,6 +404,8 @@ resource "aws_cloudwatch_log_metric_filter" "eventbridge_bouncer_failures" {
 
 # CloudWatch alarm for EventBridge bouncer rule failures
 resource "aws_cloudwatch_metric_alarm" "eventbridge_bouncer_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-eventbridge-bouncer-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -447,7 +457,8 @@ resource "aws_cloudwatch_event_rule" "token_monitor_schedule" {
   name                = "ses-mail-token-monitor-schedule-${var.environment}"
   description         = "Trigger Gmail token expiration monitoring every 5 minutes"
   schedule_expression = "rate(5 minutes)"
-  state               = "ENABLED"
+  # The token monitor only publishes metrics, so there is no point running it without monitoring
+  state = var.monitoring_enabled ? "ENABLED" : "DISABLED"
 
   tags = {
     Name        = "ses-mail-token-monitor-schedule-${var.environment}"

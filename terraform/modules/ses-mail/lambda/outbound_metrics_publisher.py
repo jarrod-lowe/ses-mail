@@ -34,6 +34,7 @@ logger = Logger(service="ses-mail-outbound-metrics")
 
 # Environment configuration
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 
 # Initialize AWS clients
 cloudwatch = boto3.client('cloudwatch')
@@ -160,6 +161,9 @@ def publish_metrics(metrics: Dict[str, int]) -> None:
     Args:
         metrics: Dictionary of metric counts
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         # Metric name mapping
         metric_mapping = {
