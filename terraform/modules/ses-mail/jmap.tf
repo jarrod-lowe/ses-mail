@@ -54,8 +54,8 @@ resource "aws_dynamodb_table_item" "jmap_plugin_registration" {
 
   item = jsonencode({
     pk               = { S = "PLUGIN#" }
-    sk               = { S = "PLUGIN#ses-mail-ingest" }
-    pluginId         = { S = "ses-mail-ingest" }
+    sk               = { S = "PLUGIN#ses-mail-ingest#${var.environment}" }
+    pluginId         = { S = "ses-mail-ingest-${var.environment}" }
     clientPrincipals = { L = [{ S = aws_iam_role.lambda_jmap_deliverer_execution[0].arn }] }
     capabilities     = { M = {} }
     methods          = { M = {} }
