@@ -66,6 +66,7 @@ resource "aws_lambda_function" "router_enrichment" {
     variables = {
       DYNAMODB_TABLE_NAME = aws_dynamodb_table.email_routing.name
       ENVIRONMENT         = var.environment
+      METRICS_ENABLED     = tostring(var.monitoring_enabled)
     }
   }
 
@@ -121,6 +122,7 @@ resource "aws_lambda_function" "gmail_forwarder" {
       DYNAMODB_TABLE_NAME                = aws_dynamodb_table.email_routing.name
       CANARY_GMAIL_LABEL                 = var.canary_gmail_label
       ENVIRONMENT                        = var.environment
+      METRICS_ENABLED                    = tostring(var.monitoring_enabled)
     }
   }
 
@@ -167,8 +169,9 @@ resource "aws_lambda_function" "bouncer" {
 
   environment {
     variables = {
-      BOUNCE_SENDER = "mailer-daemon@${var.domain[0]}"
-      ENVIRONMENT   = var.environment
+      BOUNCE_SENDER   = "mailer-daemon@${var.domain[0]}"
+      ENVIRONMENT     = var.environment
+      METRICS_ENABLED = tostring(var.monitoring_enabled)
     }
   }
 
@@ -215,6 +218,7 @@ resource "aws_lambda_function" "smtp_credential_manager" {
     variables = {
       DYNAMODB_TABLE_NAME = aws_dynamodb_table.email_routing.name
       ENVIRONMENT         = var.environment
+      METRICS_ENABLED     = tostring(var.monitoring_enabled)
     }
   }
 
@@ -388,7 +392,8 @@ resource "aws_lambda_function" "outbound_metrics_publisher" {
 
   environment {
     variables = {
-      ENVIRONMENT = var.environment
+      ENVIRONMENT     = var.environment
+      METRICS_ENABLED = tostring(var.monitoring_enabled)
     }
   }
 

@@ -137,6 +137,7 @@ States:
 
   # Publish metrics about retry processing completion
   PublishCompletionMetrics:
+%{ if metrics_enabled }
     Type: "Task"
     Resource: "arn:aws:states:::aws-sdk:cloudwatch:putMetricData"
     Parameters:
@@ -151,8 +152,12 @@ States:
           - "States.ALL"
         Next: "MetricsPublishFailed"
         ResultPath: "$.MetricsError"
+%{ else }
+    Type: "Pass"
+%{ endif }
     Next: "RetryProcessingComplete"
 
+%{ if metrics_enabled }
   # Metrics publish failed - log and continue
   MetricsPublishFailed:
     Type: "Pass"
@@ -162,6 +167,7 @@ States:
       OriginalData.$: "$"
     Next: "RetryProcessingComplete"
 
+%{ endif }
   # Final success state
   RetryProcessingComplete:
     Type: "Succeed"

@@ -11,7 +11,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 6.0"
+      version = "~> 6.40"
     }
     archive = {
       source  = "hashicorp/archive"
@@ -66,6 +66,7 @@ module "ses_mail" {
   environment                    = var.environment
   domain                         = var.domain
   email_retention_days           = var.email_retention_days
+  monitoring_enabled             = var.monitoring_enabled
   alarm_sns_topic_arn            = var.alarm_sns_topic_arn
   alarm_email_count_threshold    = var.alarm_email_count_threshold
   alarm_rejection_rate_threshold = var.alarm_rejection_rate_threshold

@@ -22,6 +22,7 @@ logger = Logger(service="ses-mail-bouncer")
 # Environment configuration
 BOUNCE_SENDER = os.environ.get('BOUNCE_SENDER', 'mailer-daemon@example.com')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 
 # Initialize AWS clients
 ses_client = boto3.client('ses')
@@ -390,6 +391,9 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
         success_count: Number of successfully sent bounce notifications
         failure_count: Number of failed bounce notifications
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 

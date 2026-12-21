@@ -224,9 +224,10 @@ resource "aws_sfn_state_machine" "retry_processor" {
   definition = jsonencode(yamldecode(templatefile(
     "${path.module}/stepfunctions/retry-processor.yaml",
     {
-      queue_url   = aws_sqs_queue.gmail_forwarder_retry.url
-      lambda_arn  = aws_lambda_function.gmail_forwarder.arn
-      environment = var.environment
+      queue_url       = aws_sqs_queue.gmail_forwarder_retry.url
+      lambda_arn      = aws_lambda_function.gmail_forwarder.arn
+      metrics_enabled = var.monitoring_enabled
+      environment     = var.environment
     }
   )))
 
@@ -248,6 +249,8 @@ resource "aws_sfn_state_machine" "retry_processor" {
 
 # CloudWatch alarm for Step Function execution failures
 resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_failed" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-stepfunction-retry-processor-failed-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -276,6 +279,8 @@ resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_failed" {
 
 # CloudWatch alarm for Step Function execution timeouts
 resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_timeout" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-stepfunction-retry-processor-timeout-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -304,6 +309,8 @@ resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_timeout" {
 
 # CloudWatch alarm for Step Function throttled executions
 resource "aws_cloudwatch_metric_alarm" "stepfunction_retry_processor_throttled" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-stepfunction-retry-processor-throttled-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -564,6 +571,7 @@ resource "aws_sfn_state_machine" "canary_monitor" {
     {
       canary_sender_lambda_arn = aws_lambda_function.canary_sender.arn
       dynamodb_table_name      = aws_dynamodb_table.email_routing.name
+      metrics_enabled          = var.monitoring_enabled
       environment              = var.environment
     }
   )))

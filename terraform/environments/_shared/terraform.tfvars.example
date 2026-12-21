@@ -8,6 +8,10 @@ domain = ["mail.example.com", "mail2.example.com"]
 # Email Retention
 email_retention_days = 90
 
+# Monitoring: alarms, dashboard, anomaly detection and custom metrics (default: true)
+# Set to false to save cost in non-production environments
+monitoring_enabled = true
+
 # Alarm Configuration
 alarm_sns_topic_arn            = "arn:aws:sns:ap-southeast-2:123456789012:AlarmTopic"
 alarm_email_count_threshold    = 100  # emails per 5 minutes

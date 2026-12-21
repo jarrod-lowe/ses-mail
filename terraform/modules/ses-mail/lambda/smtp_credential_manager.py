@@ -32,6 +32,7 @@ logger = Logger(service="ses-mail-smtp-credential-manager")
 # Environment configuration
 DYNAMODB_TABLE_NAME = os.environ.get('DYNAMODB_TABLE_NAME')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 AWS_REGION = os.environ.get('AWS_REGION', 'us-east-1')  # AWS_REGION is automatically set by Lambda
 
 # Initialize AWS clients
@@ -893,20 +894,21 @@ def delete_iam_user_and_credentials(
 
             # Publish success metric to CloudWatch
             try:
-                cloudwatch.put_metric_data(
-                    Namespace='SESMail/SMTPCredentials',
-                    MetricData=[
-                        {
-                            'MetricName': 'CredentialDeletion',
-                            'Value': 1,
-                            'Unit': 'Count',
-                            'Dimensions': [
-                                {'Name': 'Environment', 'Value': ENVIRONMENT},
-                                {'Name': 'Status', 'Value': 'Success'}
-                            ]
-                        }
-                    ]
-                )
+                if METRICS_ENABLED:
+                    cloudwatch.put_metric_data(
+                        Namespace='SESMail/SMTPCredentials',
+                        MetricData=[
+                            {
+                                'MetricName': 'CredentialDeletion',
+                                'Value': 1,
+                                'Unit': 'Count',
+                                'Dimensions': [
+                                    {'Name': 'Environment', 'Value': ENVIRONMENT},
+                                    {'Name': 'Status', 'Value': 'Success'}
+                                ]
+                            }
+                        ]
+                    )
             except Exception as metric_error:
                 logger.warning(json.dumps({
                     "message": "Failed to publish deletion success metric",
@@ -956,20 +958,21 @@ def delete_iam_user_and_credentials(
 
                 # Publish failure metric to CloudWatch
                 try:
-                    cloudwatch.put_metric_data(
-                        Namespace='SESMail/SMTPCredentials',
-                        MetricData=[
-                            {
-                                'MetricName': 'CredentialDeletion',
-                                'Value': 1,
-                                'Unit': 'Count',
-                                'Dimensions': [
-                                    {'Name': 'Environment', 'Value': ENVIRONMENT},
-                                    {'Name': 'Status', 'Value': 'Failure'}
-                                ]
-                            }
-                        ]
-                    )
+                    if METRICS_ENABLED:
+                        cloudwatch.put_metric_data(
+                            Namespace='SESMail/SMTPCredentials',
+                            MetricData=[
+                                {
+                                    'MetricName': 'CredentialDeletion',
+                                    'Value': 1,
+                                    'Unit': 'Count',
+                                    'Dimensions': [
+                                        {'Name': 'Environment', 'Value': ENVIRONMENT},
+                                        {'Name': 'Status', 'Value': 'Failure'}
+                                    ]
+                                }
+                            ]
+                        )
                 except Exception as metric_error:
                     logger.warning(json.dumps({
                         "message": "Failed to publish deletion failure metric",
@@ -1443,6 +1446,9 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
         success_count: Number of successfully created credentials
         failure_count: Number of failed credential creations
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 

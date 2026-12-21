@@ -1,5 +1,7 @@
 # CloudWatch Dashboard
 resource "aws_cloudwatch_dashboard" "ses_mail" {
+  count = var.monitoring_enabled ? 1 : 0
+
   dashboard_name = "ses-mail-dashboard-${var.environment}"
 
   dashboard_body = jsonencode({
@@ -777,6 +779,8 @@ EOT
 
 # CloudWatch Alarm for high email volume
 resource "aws_cloudwatch_metric_alarm" "high_email_volume" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-high-email-volume-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -794,6 +798,8 @@ resource "aws_cloudwatch_metric_alarm" "high_email_volume" {
 
 # CloudWatch Alarm for high spam rate
 resource "aws_cloudwatch_metric_alarm" "high_spam_rate" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-high-spam-rate-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -834,6 +840,8 @@ resource "aws_cloudwatch_metric_alarm" "high_spam_rate" {
 
 # CloudWatch Alarm for router enrichment Lambda errors
 resource "aws_cloudwatch_metric_alarm" "lambda_router_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-lambda-router-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -855,6 +863,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_router_errors" {
 
 # CloudWatch Alarm for Gmail forwarder Lambda errors
 resource "aws_cloudwatch_metric_alarm" "lambda_gmail_forwarder_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-lambda-gmail-forwarder-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -876,6 +886,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_gmail_forwarder_errors" {
 
 # CloudWatch Alarm for bouncer Lambda errors
 resource "aws_cloudwatch_metric_alarm" "lambda_bouncer_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-lambda-bouncer-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -904,6 +916,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_bouncer_errors" {
 
 # CloudWatch Alarm for router enrichment failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "router_enrichment_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-router-enrichment-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -921,6 +935,8 @@ resource "aws_cloudwatch_metric_alarm" "router_enrichment_failures" {
 
 # CloudWatch Alarm for Gmail forwarder failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-forwarder-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -938,6 +954,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_forwarder_failures" {
 
 # CloudWatch Alarm for bouncer failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "bouncer_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-bouncer-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -955,6 +973,8 @@ resource "aws_cloudwatch_metric_alarm" "bouncer_failures" {
 
 # CloudWatch Alarm for SMTP credential manager failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "smtp_credential_manager_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-smtp-credential-manager-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -976,6 +996,8 @@ resource "aws_cloudwatch_metric_alarm" "smtp_credential_manager_failures" {
 
 # CloudWatch Alarm for Gmail OAuth refresh token expiration (24 hour warning)
 resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_warning" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-token-expiring-warning-${var.environment}"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 2
@@ -993,6 +1015,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_warning" {
 
 # CloudWatch Alarm for Gmail OAuth refresh token expiration (6 hour critical)
 resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_critical" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-token-expiring-critical-${var.environment}"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 1
@@ -1010,6 +1034,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_critical" {
 
 # CloudWatch Alarm for Gmail OAuth refresh token EXPIRED
 resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_expired" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-gmail-token-expiring-expired-${var.environment}"
   comparison_operator = "LessThanThreshold"
   evaluation_periods  = 1
@@ -1027,6 +1053,8 @@ resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_expired" {
 
 # CloudWatch Alarm for token monitoring errors
 resource "aws_cloudwatch_metric_alarm" "token_monitoring_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-token-monitoring-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1044,6 +1072,8 @@ resource "aws_cloudwatch_metric_alarm" "token_monitoring_errors" {
 
 # CloudWatch Alarm for Step Function execution failures
 resource "aws_cloudwatch_metric_alarm" "token_monitor_stepfunction_failed" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-token-monitor-stepfunction-failed-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1065,6 +1095,8 @@ resource "aws_cloudwatch_metric_alarm" "token_monitor_stepfunction_failed" {
 
 # CloudWatch Alarm for S3 tagging failures
 resource "aws_cloudwatch_metric_alarm" "s3_tagging_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-s3-tagging-failures-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1086,6 +1118,8 @@ resource "aws_cloudwatch_metric_alarm" "s3_tagging_failures" {
 
 # CloudWatch Alarm for high outbound bounce rate
 resource "aws_cloudwatch_metric_alarm" "outbound_high_bounce_rate" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-outbound-high-bounce-rate-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -1126,6 +1160,8 @@ resource "aws_cloudwatch_metric_alarm" "outbound_high_bounce_rate" {
 
 # CloudWatch Alarm for high outbound complaint rate (CRITICAL)
 resource "aws_cloudwatch_metric_alarm" "outbound_high_complaint_rate" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-outbound-high-complaint-rate-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 2
@@ -1166,6 +1202,8 @@ resource "aws_cloudwatch_metric_alarm" "outbound_high_complaint_rate" {
 
 # CloudWatch Alarm for SES reputation bounce rate (native AWS metric)
 resource "aws_cloudwatch_metric_alarm" "ses_reputation_bounce" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-reputation-bounce-rate-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1187,6 +1225,8 @@ resource "aws_cloudwatch_metric_alarm" "ses_reputation_bounce" {
 
 # CloudWatch Alarm for SES reputation complaint rate (CRITICAL - native AWS metric)
 resource "aws_cloudwatch_metric_alarm" "ses_reputation_complaint" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-reputation-complaint-rate-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1212,6 +1252,8 @@ resource "aws_cloudwatch_metric_alarm" "ses_reputation_complaint" {
 
 # CloudWatch Alarm for canary test failures
 resource "aws_cloudwatch_metric_alarm" "canary_failure_detected" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-canary-failure-detected-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1236,6 +1278,8 @@ resource "aws_cloudwatch_metric_alarm" "canary_failure_detected" {
 
 # CloudWatch Alarm for canary monitoring errors
 resource "aws_cloudwatch_metric_alarm" "canary_monitor_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-canary-monitor-errors-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
@@ -1260,6 +1304,8 @@ resource "aws_cloudwatch_metric_alarm" "canary_monitor_errors" {
 
 # CloudWatch Alarm for canary monitor Step Function execution failures
 resource "aws_cloudwatch_metric_alarm" "canary_monitor_stepfunction_failed" {
+  count = var.monitoring_enabled ? 1 : 0
+
   alarm_name          = "ses-mail-canary-monitor-stepfunction-failed-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1 # Alert immediately (bedding in period - catch transient issues)

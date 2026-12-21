@@ -35,6 +35,7 @@ logger = Logger(service="ses-mail-jmap-deliverer")
 JMAP_API_URL_PARAMETER = os.environ.get('JMAP_API_URL_PARAMETER')
 EMAIL_BUCKET = os.environ.get('EMAIL_BUCKET')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
+METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 S3_PREFIX = 'emails'  # Hardcoded to match ses.tf configuration
 
 # X-Ray HTTP metadata keys
@@ -646,6 +647,9 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
         success_count: Number of successfully delivered emails
         failure_count: Number of failed deliveries
     """
+    if not METRICS_ENABLED:
+        return
+
     try:
         metric_data = []
 

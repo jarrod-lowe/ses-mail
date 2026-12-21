@@ -26,7 +26,7 @@ locals {
 # Router Enrichment Lambda Anomaly Detector
 # Monitors DynamoDB lookup patterns and routing decisions
 resource "aws_cloudwatch_log_anomaly_detector" "router_enrichment" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-router-enrichment-${var.environment}"
   log_group_arn_list = [
@@ -47,7 +47,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "router_enrichment" {
 # Gmail Forwarder Lambda Anomaly Detector
 # Monitors Gmail API integration and email forwarding patterns
 resource "aws_cloudwatch_log_anomaly_detector" "gmail_forwarder" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-gmail-forwarder-${var.environment}"
   log_group_arn_list = [
@@ -68,7 +68,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "gmail_forwarder" {
 # Bouncer Lambda Anomaly Detector
 # Monitors email bounce handling patterns
 resource "aws_cloudwatch_log_anomaly_detector" "bouncer" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-bouncer-${var.environment}"
   log_group_arn_list = [
@@ -89,7 +89,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "bouncer" {
 # SMTP Credential Manager Lambda Anomaly Detector
 # Monitors security-sensitive IAM operations for SMTP user management
 resource "aws_cloudwatch_log_anomaly_detector" "smtp_credential_manager" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-smtp-credential-manager-${var.environment}"
   log_group_arn_list = [
@@ -110,7 +110,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "smtp_credential_manager" {
 # Outbound Metrics Publisher Lambda Anomaly Detector
 # Monitors SES reputation metrics and outbound sending patterns
 resource "aws_cloudwatch_log_anomaly_detector" "outbound_metrics_publisher" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-outbound-metrics-publisher-${var.environment}"
   log_group_arn_list = [
@@ -131,7 +131,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "outbound_metrics_publisher" {
 # Canary Sender Lambda Anomaly Detector
 # Monitors canary test email sending and DNS validation patterns
 resource "aws_cloudwatch_log_anomaly_detector" "canary_sender" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   detector_name = "ses-mail-canary-sender-${var.environment}"
   log_group_arn_list = [
@@ -156,7 +156,7 @@ resource "aws_cloudwatch_log_anomaly_detector" "canary_sender" {
 # High Severity Anomaly Alarm (aggregated across ses-mail Lambda functions only)
 # Uses metric math to sum anomalies from each detector, filtering out anomalies from other log groups
 resource "aws_cloudwatch_metric_alarm" "anomaly_high" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   alarm_name          = "ses-mail-anomaly-high-${var.environment}"
   comparison_operator = "GreaterThanThreshold"
@@ -284,7 +284,7 @@ resource "aws_cloudwatch_metric_alarm" "anomaly_high" {
 # Medium Severity Anomaly Alarm (aggregated across ses-mail Lambda functions only)
 # Uses metric math to sum anomalies from each detector, filtering out anomalies from other log groups
 resource "aws_cloudwatch_metric_alarm" "anomaly_medium" {
-  count = var.anomaly_detection_enabled ? 1 : 0
+  count = var.monitoring_enabled && var.anomaly_detection_enabled ? 1 : 0
 
   alarm_name          = "ses-mail-anomaly-medium-${var.environment}"
   comparison_operator = "GreaterThanThreshold"

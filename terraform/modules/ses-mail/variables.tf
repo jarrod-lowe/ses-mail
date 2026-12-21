@@ -26,6 +26,12 @@ variable "email_retention_days" {
   default     = 90
 }
 
+variable "monitoring_enabled" {
+  description = "Enable CloudWatch alarms, dashboard, anomaly detectors and custom metrics. These cost money but are not needed for mail to flow. When false, no alarm notifications are sent."
+  type        = bool
+  default     = true
+}
+
 variable "alarm_sns_topic_arn" {
   description = "SNS topic ARN for alarm notifications"
   type        = string

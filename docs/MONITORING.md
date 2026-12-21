@@ -4,6 +4,7 @@ This guide covers monitoring, troubleshooting, and incident response for the SES
 
 ## Table of Contents
 
+- [Enabling and Disabling Monitoring](#enabling-and-disabling-monitoring)
 - [CloudWatch Dashboard](#cloudwatch-dashboard)
 - [Viewing Logs](#viewing-logs)
 - [CloudWatch Logs Insights Queries](#cloudwatch-logs-insights-queries)
@@ -14,6 +15,25 @@ This guide covers monitoring, troubleshooting, and incident response for the SES
 - [Incident Response Procedures](#incident-response-procedures)
 - [CloudWatch Logs Insights Saved Queries](#cloudwatch-logs-insights-saved-queries)
 - [Alarm Response Times](#alarm-response-times)
+
+## Enabling and Disabling Monitoring
+
+CloudWatch alarms, dashboards and custom metrics are a significant part of the running cost, and mail flows without them. They are controlled per environment in `terraform.tfvars`:
+
+```hcl
+monitoring_enabled = false # default: true
+```
+
+When `false`:
+
+- All CloudWatch alarms, the dashboard, log metric filters and log anomaly detectors are removed
+- Lambdas and Step Functions stop publishing custom metrics (`METRICS_ENABLED=false`)
+- SES configuration set reputation metrics are turned off
+- The token monitor schedule is disabled, as it only publishes metrics. **There is no warning before the Gmail OAuth token expires**
+
+Logs, saved Logs Insights queries, X-Ray tracing, the hourly canary, DLQs and retries are unaffected. Canary results are visible in the Step Function execution history.
+
+Monitoring is off in the test environment, so the dashboard, metric and alarm instructions in these docs do not apply there unless it is turned back on. Anomaly detectors need 2-4 weeks to relearn after being re-enabled.
 
 ## CloudWatch Dashboard
 

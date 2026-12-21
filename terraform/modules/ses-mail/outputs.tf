@@ -39,8 +39,8 @@ output "ssm_parameter_name" {
 }
 
 output "cloudwatch_dashboard_url" {
-  description = "URL to the CloudWatch dashboard"
-  value       = "https://console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards:name=${aws_cloudwatch_dashboard.ses_mail.dashboard_name}"
+  description = "URL to the CloudWatch dashboard (null when monitoring is disabled)"
+  value       = var.monitoring_enabled ? "https://console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards:name=${aws_cloudwatch_dashboard.ses_mail[0].dashboard_name}" : null
 }
 
 output "dynamodb_routing_table_name" {

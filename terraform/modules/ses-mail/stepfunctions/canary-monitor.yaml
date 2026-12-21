@@ -88,6 +88,7 @@ States:
 
   # Step 8: Publish success metrics
   PublishSuccessMetrics:
+%{ if metrics_enabled }
     Type: "Task"
     Resource: "arn:aws:states:::aws-sdk:cloudwatch:putMetricData"
     Arguments:
@@ -99,11 +100,14 @@ States:
         - MetricName: "CanaryProcessingTime"
           Value: "{% $states.input.processing_time_seconds %}"
           Unit: "Seconds"
-    Next: "CanarySucceeded"
     Catch:
       - ErrorEquals:
           - "States.ALL"
         Next: "CanarySucceeded"  # Don't fail canary if metric publish fails
+%{ else }
+    Type: "Pass"
+%{ endif }
+    Next: "CanarySucceeded"
 
   # Success terminal state
   CanarySucceeded:
@@ -111,6 +115,7 @@ States:
 
   # Step 7b: Publish failure metrics
   PublishFailureMetrics:
+%{ if metrics_enabled }
     Type: "Task"
     Resource: "arn:aws:states:::aws-sdk:cloudwatch:putMetricData"
     Arguments:
@@ -119,11 +124,14 @@ States:
         - MetricName: "CanaryFailure"
           Value: 1
           Unit: "Count"
-    Next: "CanaryFailed"
     Catch:
       - ErrorEquals:
           - "States.ALL"
         Next: "CanaryFailed"  # Proceed to failure even if metric publish fails
+%{ else }
+    Type: "Pass"
+%{ endif }
+    Next: "CanaryFailed"
 
   # Failure terminal state with error details
   CanaryFailed:
@@ -165,6 +173,7 @@ States:
 
   # Publish error metric
   PublishErrorMetric:
+%{ if metrics_enabled }
     Type: "Task"
     Resource: "arn:aws:states:::aws-sdk:cloudwatch:putMetricData"
     Arguments:
@@ -177,6 +186,9 @@ States:
       - ErrorEquals:
           - "States.ALL"
         Next: "MonitoringFailed"
+%{ else }
+    Type: "Pass"
+%{ endif }
     Next: "MonitoringFailed"
 
   # Terminal failure state
