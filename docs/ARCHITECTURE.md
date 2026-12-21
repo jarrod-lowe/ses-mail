@@ -899,28 +899,6 @@ Entity types stored in same table using generic PK/SK:
 - Manual: Via OAuth refresh script
 - Scheduled: Every hour (checks if queue has messages)
 
-**State Machine:** `ses-mail-gmail-token-monitor-{env}`
-
-**Purpose**: Monitor OAuth token expiration
-
-**Workflow:**
-
-1. Get token metadata from SSM Parameter Store
-2. Calculate seconds until expiration using JSONata
-3. Publish metric to CloudWatch
-4. Run every 5 minutes (EventBridge Rule trigger)
-
-**JSONata Expression:**
-
-```jsonata
-{
-  "namespace": "SESMail/test",
-  "metricName": "TokenSecondsUntilExpiration",
-  "value": expires_at_epoch - ($millis() / 1000),
-  "unit": "Seconds"
-}
-```
-
 **State Machine:** `ses-mail-canary-monitor-{env}`
 
 **Purpose**: Orchestrate canary test and validate email pipeline health
@@ -958,15 +936,13 @@ Alarms, the dashboard, anomaly detection and custom metrics are optional, contro
 - Email processing metrics (accepted, bounced, spam)
 - Lambda metrics (invocations, errors, duration)
 - Queue metrics (depth, age, DLQ)
-- Token expiration countdown
 - SMTP credential operations
 - Canary monitoring (test results, processing time, SF executions, success rate)
 
 **Alarms:**
 
-1. **Token Expiration Alarms**:
-   - `ses-mail-gmail-token-expiring-warning-{env}`: 24-hour threshold
-   - `ses-mail-gmail-token-expiring-critical-{env}`: 6-hour threshold
+1. **Token Rejected Alarm**:
+   - `ses-mail-gmail-forwarder-retry-queue-depth-{env}`: Mail is queued because Google rejected the OAuth token
 
 2. **DLQ Alarms**:
    - `ses-mail-gmail-forwarder-dlq-messages-{env}`: DLQ has messages
@@ -992,7 +968,6 @@ Alarms, the dashboard, anomaly detection and custom metrics are optional, contro
 - `/aws/lambda/ses-mail-credential-manager-{env}`
 - `/aws/pipes/ses-email-router-{env}`
 - `/aws/events/ses-mail-email-routing-{env}`
-- `/aws/states/ses-mail-gmail-token-monitor-{env}`
 - `/aws/lambda/ses-mail-canary-sender-{env}`
 - `/aws/states/ses-mail-canary-monitor-{env}`
 
@@ -1218,23 +1193,20 @@ def lookup_routing_rule(email):
 
 ### OAuth Token Refresh Strategy
 
-**Challenge**: Google OAuth testing mode expires tokens every 7 days
+**Challenge**: Refresh tokens can stop working (after 7 days in Google's testing mode, or when revoked), and Google does not say when
 
-**Solution**: Multi-layer monitoring and automatic retry
+**Solution**: Detect rejection, queue mail and retry
 
 **Architecture:**
 
-1. **Proactive monitoring**: Step Function checks expiration every 5 minutes
-2. **CloudWatch alarms**: Two-tier alerting (24hr warning, 6hr critical)
-3. **SNS notifications**: Email/SMS alerts to administrators
-4. **Automatic retry queueing**: Lambda detects expiration and queues for retry
-5. **Manual refresh**: Administrator runs script to get new token
-6. **Automatic replay**: Script triggers Step Function to process retry queue
+1. **Automatic retry queueing**: Lambda detects a rejected token and queues mail for retry
+2. **Alerting**: The retry queue depth alarm fires on the first queued message, and the hourly canary fails
+3. **Manual refresh**: Administrator runs script to get new token
+4. **Automatic replay**: Script triggers Step Function to process retry queue
 
 **Benefits:**
 
 - Zero data loss (messages queued during expiration)
-- Proactive alerts (refresh before expiration)
 - Automatic recovery (no manual message replay)
 
 **Production mode**: Move to production OAuth to eliminate 7-day expiration

@@ -156,12 +156,11 @@ Fully serverless processing pipeline:
 
 ### OAuth Token Management
 
-Automated token expiration monitoring:
+Automatic handling of rejected tokens:
 
-- EventBridge Rule triggers Step Function every 5 minutes
-- CloudWatch metrics track time until expiration
-- Two-tier alarms (24-hour warning, 6-hour critical)
-- SNS notifications for proactive token refresh
+- Mail is queued for retry when Google rejects the token
+- Alarm on the first queued message, plus an hourly canary
+- Script to obtain a new token
 - Automatic retry queue processing after refresh
 
 ### Multi-Environment Support

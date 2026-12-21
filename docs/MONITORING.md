@@ -29,7 +29,7 @@ When `false`:
 - All CloudWatch alarms, the dashboard, log metric filters and log anomaly detectors are removed
 - Lambdas and Step Functions stop publishing custom metrics (`METRICS_ENABLED=false`)
 - SES configuration set reputation metrics are turned off
-- The token monitor schedule is disabled, as it only publishes metrics. **There is no warning before the Gmail OAuth token expires**
+- **Nothing alerts you if Google rejects the OAuth token.** Mail waits in the retry queue
 
 Logs, saved Logs Insights queries, X-Ray tracing, the hourly canary, DLQs and retries are unaffected. Canary results are visible in the Step Function execution history.
 
@@ -53,7 +53,6 @@ terraform output dashboard_url
 - Email processing metrics (accepted, spam, virus)
 - Lambda execution metrics (invocations, errors, duration)
 - Queue metrics (messages, age, DLQ depth)
-- Token expiration countdown
 - SMTP credential operations
 
 ## Viewing Logs
@@ -244,8 +243,8 @@ AWS_PROFILE=ses-mail aws sqs get-queue-attributes \
 
 **Symptoms:**
 
-- CloudWatch alarm: `ses-mail-lambda-gmail-forwarder-errors-{environment}`
-- DLQ: `ses-mail-gmail-forwarder-dlq-{environment}` has messages
+- CloudWatch alarm: `ses-mail-gmail-forwarder-retry-queue-depth-{environment}`
+- The Gmail forwarder retry queue has messages
 - Logs show: "Token expired" or "invalid_grant"
 
 **Resolution:**
@@ -256,8 +255,7 @@ AWS_PROFILE=ses-mail aws sqs get-queue-attributes \
    AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env test
    ```
 
-2. Wait 2-3 minutes for parameter to propagate
-3. Use DLQ redrive runbook to reprocess failed messages (see [RECOVERY.md](RECOVERY.md))
+2. The script starts the retry processor, which delivers the queued mail (see [RECOVERY.md](RECOVERY.md))
 
 ### Router Enrichment DynamoDB Errors
 

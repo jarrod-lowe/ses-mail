@@ -6,8 +6,7 @@ This script manages the complete OAuth token lifecycle for Gmail API access:
 1. Retrieves OAuth client credentials from SSM Parameter Store
 2. Performs interactive OAuth flow to obtain new refresh token
 3. Stores refresh token in SSM Parameter Store
-4. Sets up CloudWatch alarms for token expiration monitoring
-5. Triggers retry processing of queued messages
+4. Triggers retry processing of queued messages
 
 Usage:
     AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env test
@@ -23,7 +22,7 @@ import json
 import logging
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, Any, List
 
 import boto3
@@ -348,20 +347,16 @@ def perform_interactive_oauth_flow(credentials: OAuthCredentials) -> Credentials
             )
 
 
-def store_refresh_token(environment: str, refresh_token: str) -> datetime:
+def store_refresh_token(environment: str, refresh_token: str) -> None:
     """
     Store refresh token with metadata in SSM Parameter Store.
 
-    Stores the refresh token along with creation and expiration timestamps in JSON format.
-    Google refresh tokens in testing mode expire after 7 days, so we calculate the
-    expiration time accordingly.
+    Stores the refresh token along with its creation timestamp in JSON format. Google does
+    not tell us when a refresh token expires, so no expiration time is recorded.
 
     Args:
         environment: Environment name (e.g., 'test', 'prod')
         refresh_token: The OAuth refresh token string from Google
-
-    Returns:
-        datetime: The expiration time (created_at + 7 days)
 
     Raises:
         RuntimeError: If token cannot be stored in SSM
@@ -370,16 +365,10 @@ def store_refresh_token(environment: str, refresh_token: str) -> datetime:
 
     logger.info(f"Storing refresh token to SSM: {parameter_name}")
 
-    # Calculate timestamps
-    created_at = datetime.now(timezone.utc)
-    expires_at = created_at + timedelta(days=7)  # Google testing mode limitation
-
     # Create JSON payload with token and metadata
     token_data = {
         "token": refresh_token,
-        "created_at": created_at.isoformat(),
-        "expires_at": expires_at.isoformat(),
-        "expires_at_epoch": int(expires_at.timestamp())
+        "created_at": datetime.now(timezone.utc).isoformat()
     }
 
     try:
@@ -396,9 +385,7 @@ def store_refresh_token(environment: str, refresh_token: str) -> datetime:
             "Successfully stored refresh token to SSM",
             extra={
                 'parameter_name': parameter_name,
-                'created_at': token_data['created_at'],
-                'expires_at': token_data['expires_at'],
-                'days_until_expiration': 7
+                'created_at': token_data['created_at']
             }
         )
 
@@ -407,11 +394,7 @@ def store_refresh_token(environment: str, refresh_token: str) -> datetime:
         print("="*70)
         print(f"\nParameter: {parameter_name}")
         print(f"Created:   {token_data['created_at']}")
-        print(f"Expires:   {token_data['expires_at']}")
-        print(f"Duration:  7 days (Google testing mode)")
         print("\n" + "="*70 + "\n")
-
-        return expires_at
 
     except ClientError as e:
         error_code = e.response.get('Error', {}).get('Code', 'Unknown')
@@ -599,7 +582,7 @@ def main():
         logger.info("OAuth authorization completed - obtained refresh token")
 
         # Task 3.3: Store refresh token
-        expires_at = store_refresh_token(args.env, gmail_credentials.refresh_token)
+        store_refresh_token(args.env, gmail_credentials.refresh_token)
         logger.info("Refresh token stored successfully in SSM")
 
         # Task 3.4: Trigger retry processing
