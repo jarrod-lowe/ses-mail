@@ -612,7 +612,6 @@ AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env prod
 3. You review permissions and click "Allow"
 4. Script exchanges authorization code for refresh token
 5. Refresh token is stored in SSM Parameter Store at `/ses-mail/{env}/gmail-forwarder/oauth/refresh-token`
-6. CloudWatch metric is published for expiration monitoring
 
 **Interactive prompts:**
 
@@ -632,7 +631,6 @@ INFO - Opening browser for OAuth consent
 [Browser opens]
 INFO - OAuth authorization completed - obtained refresh token
 INFO - Stored refresh token in SSM Parameter Store
-INFO - Published token expiration metric to CloudWatch
 INFO - OAuth token refresh completed successfully
 ```
 
@@ -842,7 +840,6 @@ Setup is complete! Now you can:
 1. **Add More Routing Rules** → See [OPERATIONS.md](OPERATIONS.md#email-routing-management)
 2. **Set Up Monitoring Alerts** → See [OPERATIONS.md](OPERATIONS.md#monitoring--troubleshooting)
 3. **Run Integration Tests** → See [DEVELOPMENT.md](DEVELOPMENT.md#integration-testing)
-4. **Subscribe to Token Expiration Alerts** → See [OPERATIONS.md](OPERATIONS.md#oauth-token-management)
 
 ## Troubleshooting Setup
 

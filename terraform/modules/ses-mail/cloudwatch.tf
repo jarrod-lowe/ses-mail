@@ -316,7 +316,7 @@ EOT
       },
 
       # ===========================
-      # Section 5: OAuth Token Management
+      # Section 5: S3 Operations
       # ===========================
       {
         type   = "text"
@@ -324,65 +324,6 @@ EOT
         height = 1
         x      = 0
         y      = 40
-        properties = {
-          markdown = "# OAuth Token Management"
-        }
-      },
-      # Gmail OAuth Token Expiration Monitoring
-      {
-        type   = "metric"
-        width  = 12
-        height = 6
-        x      = 0
-        y      = 41
-        properties = {
-          metrics = [
-            ["SESMail/${var.environment}", "TokenSecondsUntilExpiration", { stat = "Minimum", id = "m1", visible = false }],
-            [{ expression = "m1/3600", label = "Hours Until Expiration", id = "e1", yAxis = "left" }],
-            ["SESMail/${var.environment}", "TokenMonitoringErrors", { stat = "Sum", label = "Monitoring Errors", id = "m2", yAxis = "right" }]
-          ]
-          period = 300
-          stat   = "Minimum"
-          region = var.aws_region
-          title  = "Gmail OAuth Token Expiration"
-          annotations = {
-            horizontal = [
-              {
-                label = "Critical (6h)"
-                value = 6
-                color = "#d62728"
-              },
-              {
-                label = "Warning (24h)"
-                value = 24
-                color = "#ff7f0e"
-              }
-            ]
-          }
-          yAxis = {
-            left = {
-              min       = 0
-              label     = "Hours"
-              showUnits = false
-            }
-            right = {
-              min       = 0
-              label     = "Count"
-              showUnits = false
-            }
-          }
-        }
-      },
-
-      # ===========================
-      # Section 6: S3 Operations
-      # ===========================
-      {
-        type   = "text"
-        width  = 24
-        height = 1
-        x      = 0
-        y      = 47
         properties = {
           markdown = "# S3 Operations"
         }
@@ -393,7 +334,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 48
+        y      = 41
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "S3TaggingFailures", { stat = "Sum", label = "Tagging Failures", color = "#d62728" }]
@@ -411,14 +352,14 @@ EOT
       },
 
       # ===========================
-      # Section 7: Outbound Email
+      # Section 6: Outbound Email
       # ===========================
       {
         type   = "text"
         width  = 24
         height = 1
         x      = 0
-        y      = 54
+        y      = 47
         properties = {
           markdown = "# Outbound Email"
         }
@@ -429,7 +370,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 55
+        y      = 48
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "OutboundSend", { stat = "Sum", label = "Sent", color = "#1f77b4" }],
@@ -455,7 +396,7 @@ EOT
         width  = 12
         height = 6
         x      = 12
-        y      = 55
+        y      = 48
         properties = {
           metrics = [
             [{ expression = "(delivery / send) * 100", label = "Delivery Rate (%)", id = "e1", yAxis = "left", color = "#2ca02c" }],
@@ -500,7 +441,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 61
+        y      = 54
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "OutboundBounceHard", { stat = "Sum", label = "Hard Bounces (Permanent)", color = "#d62728" }],
@@ -523,7 +464,7 @@ EOT
         width  = 12
         height = 6
         x      = 12
-        y      = 61
+        y      = 54
         properties = {
           metrics = [
             ["AWS/SES", "Reputation.BounceRate", "ConfigurationSet", aws_ses_configuration_set.outbound.name, { stat = "Average", label = "SES Bounce Rate", yAxis = "left", color = "#d62728" }],
@@ -558,14 +499,14 @@ EOT
       },
 
       # ===========================
-      # Section 8: Security
+      # Section 7: Security
       # ===========================
       {
         type   = "text"
         width  = 24
         height = 1
         x      = 0
-        y      = 67
+        y      = 60
         properties = {
           markdown = "# Security"
         }
@@ -576,7 +517,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 68
+        y      = 61
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "SpamDetected", { stat = "Sum", label = "Spam (dropped)", color = "#ff7f0e" }],
@@ -597,14 +538,14 @@ EOT
       },
 
       # ===========================
-      # Section 9: Recent Activity Logs
+      # Section 8: Recent Activity Logs
       # ===========================
       {
         type   = "text"
         width  = 24
         height = 1
         x      = 0
-        y      = 74
+        y      = 67
         properties = {
           markdown = "# Recent Activity Logs"
         }
@@ -615,7 +556,7 @@ EOT
         width  = 24
         height = 8
         x      = 0
-        y      = 75
+        y      = 68
         properties = {
           query   = <<-EOT
 SOURCE '${aws_cloudwatch_log_group.lambda_router_logs.name}' | SOURCE '${aws_cloudwatch_log_group.lambda_gmail_forwarder_logs.name}' | SOURCE '${aws_cloudwatch_log_group.lambda_bouncer_logs.name}' | filter message = "Routing decision" or message = "Action result"
@@ -631,7 +572,7 @@ EOT
       },
 
       # ===========================
-      # Section 10: Canary Monitoring
+      # Section 9: Canary Monitoring
       # ===========================
 
       {
@@ -639,7 +580,7 @@ EOT
         width  = 24
         height = 1
         x      = 0
-        y      = 83
+        y      = 76
         properties = {
           markdown = "## Canary Monitoring"
         }
@@ -651,7 +592,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 84
+        y      = 77
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "CanarySuccess",
@@ -681,7 +622,7 @@ EOT
         width  = 12
         height = 6
         x      = 12
-        y      = 84
+        y      = 77
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "CanaryProcessingTime",
@@ -713,7 +654,7 @@ EOT
         width  = 12
         height = 6
         x      = 0
-        y      = 90
+        y      = 83
         properties = {
           metrics = [
             ["AWS/States", "ExecutionsSucceeded", "StateMachineArn", aws_sfn_state_machine.canary_monitor.arn,
@@ -752,7 +693,7 @@ EOT
         width  = 12
         height = 6
         x      = 12
-        y      = 90
+        y      = 83
         properties = {
           metrics = [
             ["SESMail/${var.environment}", "CanarySuccess", { id = "m1", visible = false }],
@@ -985,109 +926,6 @@ resource "aws_cloudwatch_metric_alarm" "smtp_credential_manager_failures" {
   threshold           = 0
   alarm_description   = "Alert when SMTP credential manager fails to create credentials (${var.environment}). Catches failures in IAM operations or DynamoDB updates."
   treat_missing_data  = "notBreaching"
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# ===========================
-# OAuth Token Management Alarms
-# ===========================
-
-# CloudWatch Alarm for Gmail OAuth refresh token expiration (24 hour warning)
-resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_warning" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-gmail-token-expiring-warning-${var.environment}"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 2
-  metric_name         = "TokenSecondsUntilExpiration"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300 # 5 minutes
-  statistic           = "Minimum"
-  threshold           = 86400 # Alert when < 24 hours (86400 seconds) remaining
-  alarm_description   = "WARNING: Gmail OAuth refresh token expires in less than 24 hours (${var.environment}). Run refresh_oauth_token.py to renew."
-  treat_missing_data  = "breaching"
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# CloudWatch Alarm for Gmail OAuth refresh token expiration (6 hour critical)
-resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_critical" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-gmail-token-expiring-critical-${var.environment}"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "TokenSecondsUntilExpiration"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300 # 5 minutes
-  statistic           = "Minimum"
-  threshold           = 21600 # Alert when < 6 hours (21600 seconds) remaining
-  alarm_description   = "CRITICAL: Gmail OAuth refresh token expires in less than 6 hours (${var.environment}). URGENT: Run refresh_oauth_token.py immediately!"
-  treat_missing_data  = "breaching"
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# CloudWatch Alarm for Gmail OAuth refresh token EXPIRED
-resource "aws_cloudwatch_metric_alarm" "gmail_token_expiring_expired" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-gmail-token-expiring-expired-${var.environment}"
-  comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "TokenSecondsUntilExpiration"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300
-  statistic           = "Minimum"
-  threshold           = 0
-  alarm_description   = "URGENT: Gmail OAuth refresh token has EXPIRED (${var.environment}). Email forwarding is FAILING. Run refresh_oauth_token.py immediately!"
-  treat_missing_data  = "breaching"
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# CloudWatch Alarm for token monitoring errors
-resource "aws_cloudwatch_metric_alarm" "token_monitoring_errors" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-token-monitoring-errors-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "TokenMonitoringErrors"
-  namespace           = "SESMail/${var.environment}"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 0
-  alarm_description   = "Token expiration monitoring system is failing (${var.environment}). Check Step Function logs."
-  treat_missing_data  = "notBreaching"
-
-  alarm_actions = [var.alarm_sns_topic_arn]
-  ok_actions    = [var.alarm_sns_topic_arn]
-}
-
-# CloudWatch Alarm for Step Function execution failures
-resource "aws_cloudwatch_metric_alarm" "token_monitor_stepfunction_failed" {
-  count = var.monitoring_enabled ? 1 : 0
-
-  alarm_name          = "ses-mail-token-monitor-stepfunction-failed-${var.environment}"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "ExecutionsFailed"
-  namespace           = "AWS/States"
-  period              = 300
-  statistic           = "Sum"
-  threshold           = 2
-  alarm_description   = "Token monitoring Step Function executions are failing (${var.environment})"
-  treat_missing_data  = "notBreaching"
-
-  dimensions = {
-    StateMachineArn = aws_sfn_state_machine.token_monitor.arn
-  }
 
   alarm_actions = [var.alarm_sns_topic_arn]
   ok_actions    = [var.alarm_sns_topic_arn]

@@ -57,7 +57,6 @@ resource "aws_ssm_parameter" "gmail_oauth_refresh_token" {
   value = jsonencode({
     token      = "PLACEHOLDER - Will be set by refresh_oauth_token.py script"
     created_at = "1970-01-01T00:00:00Z"
-    expires_at = "1970-01-01T00:00:00Z"
   })
 
   lifecycle {

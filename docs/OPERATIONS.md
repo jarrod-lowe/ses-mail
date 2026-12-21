@@ -20,7 +20,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 
 **Most common tasks:**
 
-1. **Refresh OAuth token** (every 7 days in testing mode)
+1. **Refresh OAuth token** (when Google rejects it; every 7 days in testing mode)
 
    ```bash
    AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env test
@@ -75,7 +75,6 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 | **Check Queue Depth** | `AWS_PROFILE=ses-mail aws sqs get-queue-attributes --queue-url <queue-url> --attribute-names ApproximateNumberOfMessages` |
 | **Get Terraform Outputs** | `AWS_PROFILE=ses-mail make outputs ENV=test` |
 | **View CloudWatch Dashboard** | `cd terraform/environments/test && terraform output dashboard_url` |
-| **Check Token Expiration** | `AWS_PROFILE=ses-mail aws cloudwatch get-metric-statistics --namespace "SESMail/test" --metric-name TokenSecondsUntilExpiration ...` |
 | **Check Canary Status** | `AWS_PROFILE=ses-mail aws cloudwatch get-metric-statistics --namespace "SESMail/test" --metric-name CanarySuccess --start-time $(date -u -v-24H +%Y-%m-%dT%H:%M:%S) --end-time $(date -u +%Y-%m-%dT%H:%M:%S) --period 3600 --statistics Sum` |
 | **View Canary Sender Logs** | `AWS_PROFILE=ses-mail aws logs tail /aws/lambda/ses-mail-canary-sender-test --follow` |
 | **List Canary SF Executions** | `AWS_PROFILE=ses-mail aws stepfunctions list-executions --state-machine-arn <arn> --max-results 10` |
@@ -348,9 +347,8 @@ AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env prod
 2. Opens browser to Google consent screen
 3. Runs local web server on port 8080 for OAuth callback
 4. Exchanges authorization code for new refresh token
-5. Stores new token in SSM with expiration metadata
-6. Publishes CloudWatch metric for expiration monitoring
-7. Automatically triggers Step Function to process queued messages
+5. Stores new token in SSM with its creation time
+6. Automatically triggers Step Function to process queued messages
 
 **Interactive flow:**
 
@@ -359,53 +357,15 @@ AWS_PROFILE=ses-mail python3 scripts/refresh_oauth_token.py --env prod
 - Return to terminal after authorization
 - Script confirms successful token refresh
 
-### Monitoring Token Expiration
+### Detecting a Rejected Token
 
-The system automatically monitors token expiration every 5 minutes using:
+Google does not report when a refresh token will expire, so there is no advance warning. When Google rejects the token:
 
-- **EventBridge Rule**: Triggers Step Function every 5 minutes
-- **Step Function**: Calculates seconds until expiration and publishes CloudWatch metric
-- **CloudWatch Metric**: `TokenSecondsUntilExpiration` in namespace `SESMail/{environment}`
-- **CloudWatch Alarms**: Two-tier alerting (24-hour warning, 6-hour critical)
+- Gmail forwarding queues the affected mail for retry, so nothing is lost
+- `ses-mail-gmail-forwarder-retry-queue-depth-{env}` alarms on the first queued message
+- The hourly canary fails, which triggers the canary alarms
 
-**Check current token expiration:**
-
-```bash
-# Get latest token expiration metric
-AWS_PROFILE=ses-mail aws cloudwatch get-metric-statistics \
-  --namespace "SESMail/test" \
-  --metric-name TokenSecondsUntilExpiration \
-  --start-time $(date -u -v-1H +%Y-%m-%dT%H:%M:%S) \
-  --end-time $(date -u +%Y-%m-%dT%H:%M:%S) \
-  --period 300 \
-  --statistics Minimum \
-  --query 'Datapoints[0].Minimum'
-
-# Check alarm statuses
-AWS_PROFILE=ses-mail aws cloudwatch describe-alarms \
-  --alarm-name-prefix "ses-mail-gmail-token" \
-  --query 'MetricAlarms[*].[AlarmName,StateValue,StateReason]' \
-  --output table
-```
-
-### Subscribing to Token Expiration Alerts
-
-Subscribe to SNS topic for proactive notifications:
-
-```bash
-# Subscribe email to token alerts
-AWS_PROFILE=ses-mail aws sns subscribe \
-  --topic-arn arn:aws:sns:ap-southeast-2:{account-id}:ses-mail-gmail-forwarder-token-alerts-test \
-  --protocol email \
-  --notification-endpoint admin@example.com
-
-# Confirm subscription in your email inbox
-```
-
-**Alert thresholds:**
-
-- **Warning (24 hours)**: Early notice to plan token refresh
-- **Critical (6 hours)**: Urgent reminder - refresh immediately
+Run the refresh script above to get a new token and process the queued mail. In environments with `monitoring_enabled = false` there are no alarms, so check the retry queue or canary executions instead.
 
 ### Troubleshooting OAuth Issues
 
@@ -1006,7 +966,7 @@ AWS_PROFILE=ses-mail make outputs ENV=test | grep cloudwatch_dashboard_url
 open "https://console.aws.amazon.com/cloudwatch/home?region=ap-southeast-2#dashboards:name=ses-mail-dashboard-test"
 ```
 
-**Dashboard Widgets** (Section 10: Canary Monitoring):
+**Dashboard Widgets** (Section 9: Canary Monitoring):
 
 1. **Test Results**: Success count (green), Failure count (red), Monitor Errors (orange)
 2. **Processing Time**: Average, Maximum, Minimum, p99 latency in seconds
@@ -1765,10 +1725,10 @@ AWS_PROFILE=ses-mail aws dynamodb delete-table \
 
 ### Operational Best Practices
 
-1. **Subscribe to alerts:** Always subscribe to SNS topics for token expiration and critical alarms
+1. **Subscribe to alerts:** Always subscribe to the alarm SNS topic
 2. **Monitor dashboards regularly:** Check CloudWatch dashboard weekly for anomalies
 3. **Test routing rules:** Always test new routing rules with test emails before relying on them
-4. **Keep OAuth tokens fresh:** Refresh tokens proactively when warning alarms fire (24 hours)
+4. **Act on a rejected OAuth token:** Run the refresh script when the retry queue depth alarm fires
 5. **Review logs periodically:** Check Lambda logs for errors or warnings
 6. **Backup routing rules:** Export DynamoDB routing rules periodically for backup
 7. **Use descriptive names:** Add clear descriptions to all routing rules and SMTP credentials
