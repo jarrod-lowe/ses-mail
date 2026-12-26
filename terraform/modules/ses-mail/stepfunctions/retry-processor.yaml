@@ -1,14 +1,33 @@
 Comment: "Process retry queue messages and invoke Gmail Forwarder Lambda"
 # TODO: Convert to JSONata
-StartAt: "ReadMessagesFromQueue"
+#
+# A message is deleted only once the Lambda says it was delivered, or that a
+# fresh copy is on the queue. Any other message is left alone: it reappears after
+# the queue's visibility timeout (15 minutes), and moves to the retry DLQ once it
+# has been received 3 times.
+#
+# Any run that leaves mail behind ends in a Fail state, so that the
+# ses-mail-stepfunction-retry-processor-failed alarm fires.
+StartAt: "InitialiseCounts"
 States:
-  # Read messages from the retry queue using AWS SDK integration
+  InitialiseCounts:
+    Type: "Pass"
+    Result:
+      MessagesRead: 0
+      MessagesKept: 0
+    Next: "ReadMessagesFromQueue"
+
+  # Read one message at a time, using AWS SDK integration. This means that:
+  # - no message waits its turn while its visibility timeout runs out. The worst
+  #   case for one is 4 Lambda attempts of 90s plus 210s of waits, under 900s
+  # - several large messages cannot add up to more than the 256 KB state limit
+  # - a run that stops early has not used up an attempt of any other message
   ReadMessagesFromQueue:
     Type: "Task"
     Resource: "arn:aws:states:::aws-sdk:sqs:receiveMessage"
     Parameters:
       QueueUrl: "${queue_url}"
-      MaxNumberOfMessages: 10
+      MaxNumberOfMessages: 1
       WaitTimeSeconds: 20
     ResultPath: "$.QueueMessages"
     Next: "CheckIfMessagesExist"
@@ -25,22 +44,29 @@ States:
       - Variable: "$.QueueMessages.Messages[0]"
         IsPresent: true
         Next: "ProcessMessages"
-    Default: "NoMessagesToProcess"
+      - Variable: "$.MessagesRead"
+        NumericEquals: 0
+        Next: "NoMessagesToProcess"
+      - Variable: "$.MessagesKept"
+        NumericEquals: 0
+        Next: "AllMessagesProcessed"
+    Default: "MessagesNotDelivered"
 
-  # No messages found - complete successfully
+  # The queue was empty from the start - complete successfully
   NoMessagesToProcess:
     Type: "Succeed"
 
-  # Process each message using a Map state
+  # Process the message. The result is a list with one outcome per message:
+  # Delivered, Requeued, Kept or DeleteFailed.
   ProcessMessages:
     Type: "Map"
     ItemsPath: "$.QueueMessages.Messages"
     MaxConcurrency: 1
-    ResultPath: "$.ProcessingResults"
+    ResultPath: "$.Outcomes"
     Iterator:
       StartAt: "ParseMessageBody"
       States:
-        # Wrap message in SQS Records array format for Lambda
+        # Rename the fields to match an SQS record in a Lambda event
         ParseMessageBody:
           Type: "Pass"
           Parameters:
@@ -57,7 +83,9 @@ States:
             FunctionName: "${lambda_arn}"
             Payload:
               Records.$: "States.Array($)"
-          TimeoutSeconds: 60
+          # Must be above the Lambda timeout (60s), or a message that is still
+          # being delivered would be treated as failed
+          TimeoutSeconds: 90
           Retry:
             - ErrorEquals:
                 - "Lambda.ServiceException"
@@ -70,68 +98,154 @@ States:
           Catch:
             - ErrorEquals:
                 - "States.ALL"
-              Next: "InvocationFailed"
+              Next: "MessageKept"
               ResultPath: "$.LambdaError"
           ResultPath: "$.LambdaResult"
-          Next: "DeleteMessageFromQueue"
+          Next: "CheckLambdaResult"
 
-        # Delete message from queue after successful processing
+        # The Lambda returns normally even if the message failed. Keep the message
+        # if it is listed as failed, or if the response is not what we expect.
+        CheckLambdaResult:
+          Type: "Choice"
+          Choices:
+            - Variable: "$.LambdaResult.Payload.batchItemFailures[0]"
+              IsPresent: true
+              Next: "MessageKept"
+            - Variable: "$.LambdaResult.Payload.batchItemFailures"
+              IsPresent: false
+              Next: "MessageKept"
+          Default: "DeleteMessageFromQueue"
+
+        # Delete the message: it was delivered, or the Lambda queued a fresh copy
         DeleteMessageFromQueue:
           Type: "Task"
           Resource: "arn:aws:states:::aws-sdk:sqs:deleteMessage"
           Parameters:
-            QueueUrl.$: "States.Format('${queue_url}')"
+            QueueUrl: "${queue_url}"
             ReceiptHandle.$: "$.receiptHandle"
-          ResultPath: "$.DeleteResult"
-          Next: "MessageProcessedSuccessfully"
-
-        # Message processed successfully
-        MessageProcessedSuccessfully:
-          Type: "Succeed"
-
-        # Lambda invocation failed after retries
-        InvocationFailed:
-          Type: "Pass"
-          Parameters:
-            Status: "Failed"
-            MessageId.$: "$.MessageId"
-            Error.$: "$.LambdaError"
-            ReceiptHandle.$: "$.ReceiptHandle"
-          Next: "DeleteFailedMessage"
-
-        # Delete failed message from queue (will go to DLQ via redrive policy)
-        DeleteFailedMessage:
-          Type: "Task"
-          Resource: "arn:aws:states:::aws-sdk:sqs:deleteMessage"
-          Parameters:
-            QueueUrl.$: "States.Format('${queue_url}')"
-            ReceiptHandle.$: "$.ReceiptHandle"
+          Retry:
+            - ErrorEquals:
+                - "States.ALL"
+              IntervalSeconds: 2
+              MaxAttempts: 3
+              BackoffRate: 2.0
           Catch:
             - ErrorEquals:
                 - "States.ALL"
-              Next: "MessageProcessingComplete"
-          Next: "MessageProcessingComplete"
+              Next: "MessageDeleteFailed"
+              ResultPath: "$.DeleteError"
+          ResultPath: "$.DeleteResult"
+          Next: "CheckIfRequeued"
 
-        # Final state for failed message processing
-        MessageProcessingComplete:
+        # "requeued" counts emails put back on the retry queue because Google
+        # still rejects the token
+        CheckIfRequeued:
+          Type: "Choice"
+          Choices:
+            - Variable: "$.LambdaResult.Payload.requeued"
+              IsPresent: false
+              Next: "MessageDelivered"
+            - Variable: "$.LambdaResult.Payload.requeued"
+              NumericEquals: 0
+              Next: "MessageDelivered"
+          Default: "MessageRequeued"
+
+        # Each of these returns only a short outcome, to keep the state small
+        MessageDelivered:
+          Type: "Pass"
+          Result: "Delivered"
+          Next: "MessageDone"
+
+        MessageRequeued:
+          Type: "Pass"
+          Result: "Requeued"
+          Next: "MessageDone"
+
+        MessageKept:
+          Type: "Pass"
+          Result: "Kept"
+          Next: "MessageDone"
+
+        MessageDeleteFailed:
+          Type: "Pass"
+          Result: "DeleteFailed"
+          Next: "MessageDone"
+
+        MessageDone:
           Type: "Succeed"
+    Next: "CheckOutcome"
+
+  # Stop at once if carrying on could loop forever or deliver mail twice
+  CheckOutcome:
+    Type: "Choice"
+    Choices:
+      - Variable: "$.Outcomes[0]"
+        StringEquals: "Requeued"
+        Next: "TokenStillExpired"
+      - Variable: "$.Outcomes[0]"
+        StringEquals: "DeleteFailed"
+        Next: "MessageNotDeleted"
+      - Variable: "$.Outcomes[0]"
+        StringEquals: "Kept"
+        Next: "CountKeptMessage"
+    Default: "CountDeliveredMessage"
+
+  # These two replace the whole state, which also drops the message just handled
+  CountDeliveredMessage:
+    Type: "Pass"
+    Parameters:
+      MessagesRead.$: "States.MathAdd($.MessagesRead, 1)"
+      MessagesKept.$: "$.MessagesKept"
     Next: "CheckForMoreMessages"
 
-  # Check if there might be more messages to process
+  CountKeptMessage:
+    Type: "Pass"
+    Parameters:
+      MessagesRead.$: "States.MathAdd($.MessagesRead, 1)"
+      MessagesKept.$: "States.MathAdd($.MessagesKept, 1)"
+    Next: "CheckForMoreMessages"
+
+  # Read until the queue returns nothing. An execution may have at most 25,000
+  # history events and a message uses up to about 50, so stop well before that.
   CheckForMoreMessages:
     Type: "Choice"
     Choices:
-      - Variable: "$.QueueMessages.Messages[10]"
-        IsPresent: false
-        Next: "AllMessagesProcessed"
+      - Variable: "$.MessagesRead"
+        NumericEquals: 400
+        Next: "MessageLimitReached"
     Default: "ReadMessagesFromQueue"
 
-  # All messages processed - publish completion metrics
+  # Google still rejects the token. The Lambda has put a fresh copy of the message
+  # on the queue, so nothing is lost, but reading on would go round forever.
+  TokenStillExpired:
+    Type: "Fail"
+    Error: "TokenStillExpired"
+    Cause: "Google still rejects the OAuth token. The mail is still on the retry queue. Refresh the token, which starts this again."
+
+  # The message was handled but is still on the queue
+  MessageNotDeleted:
+    Type: "Fail"
+    Error: "MessageNotDeleted"
+    Cause: "A message was handled but could not be deleted from the retry queue. The next run may deliver it a second time."
+
+  # Some messages failed. They are still on the queue, or in the retry DLQ.
+  MessagesNotDelivered:
+    Type: "Fail"
+    Error: "MessagesNotDelivered"
+    Cause: "At least one message was not delivered and was left on the retry queue. Check the Gmail forwarder logs, fix the cause, wait 15 minutes, then run this again."
+
+  # More mail than one execution can handle
+  MessageLimitReached:
+    Type: "Fail"
+    Error: "MessageLimitReached"
+    Cause: "Stopped after 400 messages to stay within the execution history limit. The rest are still on the retry queue. Run this again."
+
+  # The queue is empty and everything was delivered - publish completion metrics
   AllMessagesProcessed:
     Type: "Pass"
     Parameters:
       Status: "Completed"
-      ProcessingResults.$: "$.ProcessingResults"
+      MessagesRead.$: "$.MessagesRead"
       CompletionTimestamp.$: "$$.State.EnteredTime"
     Next: "PublishCompletionMetrics"
 

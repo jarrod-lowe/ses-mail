@@ -194,10 +194,10 @@ resource "aws_cloudwatch_event_target" "gmail_forwarder" {
     arn = aws_sqs_queue.gmail_forwarder_dlq.arn
   }
 
-  # Retry policy for transient failures
+  # Retry policy for transient failures (the AWS defaults)
   retry_policy {
-    maximum_event_age_in_seconds = 3600 # 1 hour
-    maximum_retry_attempts       = 2
+    maximum_event_age_in_seconds = 86400 # 24 hours
+    maximum_retry_attempts       = 185
   }
 }
 
@@ -286,6 +286,40 @@ resource "aws_sqs_queue_policy" "gmail_forwarder_eventbridge" {
   policy    = data.aws_iam_policy_document.gmail_forwarder_eventbridge_access.json
 }
 
+# IAM policy document for Gmail forwarder DLQ to allow EventBridge
+# EventBridge writes to a DLQ as the service, not with the target's role
+data "aws_iam_policy_document" "gmail_forwarder_dlq_eventbridge_access" {
+  statement {
+    sid    = "AllowEventBridgeToSendMessage"
+    effect = "Allow"
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+
+    actions = [
+      "SQS:SendMessage"
+    ]
+
+    resources = [
+      aws_sqs_queue.gmail_forwarder_dlq.arn
+    ]
+
+    condition {
+      test     = "ArnEquals"
+      variable = "aws:SourceArn"
+      values   = [aws_cloudwatch_event_rule.gmail_forwarder.arn]
+    }
+  }
+}
+
+# SQS queue policy to allow EventBridge to send undeliverable events to Gmail forwarder DLQ
+resource "aws_sqs_queue_policy" "gmail_forwarder_dlq_eventbridge" {
+  queue_url = aws_sqs_queue.gmail_forwarder_dlq.id
+  policy    = data.aws_iam_policy_document.gmail_forwarder_dlq_eventbridge_access.json
+}
+
 # IAM policy document for bouncer queue to allow EventBridge
 data "aws_iam_policy_document" "bouncer_eventbridge_access" {
   statement {
@@ -317,6 +351,70 @@ data "aws_iam_policy_document" "bouncer_eventbridge_access" {
 resource "aws_sqs_queue_policy" "bouncer_eventbridge" {
   queue_url = aws_sqs_queue.bouncer.id
   policy    = data.aws_iam_policy_document.bouncer_eventbridge_access.json
+}
+
+# ===========================
+# EventBridge Delivery Alarms
+# ===========================
+
+# CloudWatch alarm for emails that EventBridge could not put on the Gmail forwarder queue
+resource "aws_cloudwatch_metric_alarm" "gmail_rule_failed_invocations" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-gmail-rule-failed-invocations-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "FailedInvocations"
+  namespace           = "AWS/Events"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when EventBridge gives up putting an email on the Gmail forwarder queue (${var.environment}). It should be in the Gmail forwarder DLQ."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    EventBusName = aws_cloudwatch_event_bus.email_routing.name
+    RuleName     = aws_cloudwatch_event_rule.gmail_forwarder.name
+  }
+
+  tags = {
+    Name        = "ses-mail-gmail-rule-failed-invocations-alarm-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+  }
+}
+
+# CloudWatch alarm for emails that EventBridge could not put on the Gmail forwarder DLQ either
+resource "aws_cloudwatch_metric_alarm" "gmail_rule_dlq_failures" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-gmail-rule-dlq-failures-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "InvocationsFailedToBeSentToDlq"
+  namespace           = "AWS/Events"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when EventBridge cannot write an undelivered email to the Gmail forwarder DLQ (${var.environment}). The email is only in S3 and must be recovered from there."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    EventBusName = aws_cloudwatch_event_bus.email_routing.name
+    RuleName     = aws_cloudwatch_event_rule.gmail_forwarder.name
+  }
+
+  tags = {
+    Name        = "ses-mail-gmail-rule-dlq-failures-alarm-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+  }
 }
 
 # ===========================

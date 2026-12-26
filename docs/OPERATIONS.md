@@ -8,6 +8,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [Quick Command Reference](#quick-command-reference)
 - [Email Routing Management](#email-routing-management)
 - [Router Alarms](#router-alarms)
+- [Gmail Delivery Alarms](#gmail-delivery-alarms)
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
@@ -388,6 +389,87 @@ The body holds the email's metadata: addresses, subject and headers. Do not prin
 4. Wait about 5 minutes, then check that the DLQ is still empty. If a replay fails, the event comes back as a new message.
 
 A replay delivers an email twice only if the first attempt had already published it, for example if the response from EventBridge was lost. If the router logs show a timeout or a connection error after "Publishing event to EventBridge" for that message ID, search the handler logs for an "Action result" with the same ID first. If there is one, delete the message instead of replaying it.
+
+## Gmail Delivery Alarms
+
+These alarms mean that an email may not have reached Gmail. Like the router alarms, they exist only where `monitoring_enabled` is `true`. The queues always exist.
+
+| Alarm | Meaning | What to do |
+| ----- | ------- | ---------- |
+| `ses-mail-gmail-forwarder-failures-{env}` and `ses-mail-lambda-gmail-forwarder-errors-{env}` | An attempt to deliver an email failed. It is tried up to 5 times, 6 minutes apart | [Find the email and the cause](#finding-an-email-that-failed). If the DLQ alarm does not follow within about 30 minutes, a retry worked |
+| `ses-mail-gmail-forwarder-queue-age-{env}` | An email has waited over 15 minutes | As above. If there are no failures, check that the Lambda's event source mapping is enabled and that it is not throttled |
+| `ses-mail-gmail-forwarder-dlq-messages-{env}` | Every attempt failed, or EventBridge could not reach the queue | Fix the cause, then [redrive the DLQ](#redriving-failed-gmail-emails) |
+| `ses-mail-gmail-forwarder-dlq-expiry-{env}`, `ses-mail-gmail-forwarder-retry-dlq-expiry-{env}` or `ses-mail-router-enrichment-dlq-expiry-{env}` | A message has been in that DLQ for 7 days | Redrive it now: [Gmail](#redriving-failed-gmail-emails) or [router](#replaying-the-router-dlq). SQS deletes it 14 days after it was first sent, and time on an earlier queue counts, so there may be less than 7 days left |
+| `ses-mail-gmail-forwarder-retry-queue-expiry-{env}` | An email has waited 7 days for a new token | [Refresh the token](#refreshing-oauth-tokens). If the token works, start the retry processor again |
+| `ses-mail-stepfunction-retry-processor-failed-{env}` | The retry processor stopped with mail left behind | See [When the Retry Processor Fails](#when-the-retry-processor-fails) |
+| `ses-mail-gmail-rule-failed-invocations-{env}` | EventBridge gave up putting an email on the Gmail forwarder queue | Check that the queue exists, and its policy and the EventBridge role. Then redrive the DLQ |
+| `ses-mail-gmail-rule-dlq-failures-{env}` | EventBridge could not write to the DLQ either, so the event is gone. The email is in S3 only, for 90 days | Check the DLQ's policy. Then [list the emails that did not arrive](#finding-an-email-that-failed) |
+| `ses-mail-ses-receipt-publish-failure-{env}` | SES could not write an email to S3, or could not notify SNS. It may retry, for up to 36 hours | Check the bucket policy, the SNS topic policy and any recent change to them. If the next alarm does not follow, a retry worked |
+| `ses-mail-ses-receipt-publish-expired-{env}` | SES gave up on an email. It is either lost, or in S3 but never routed | Fix the cause as above. Then look for emails under "Never routed" in [the list](#finding-an-email-that-failed). If it is not there, only the sender can send it again |
+
+### Finding an Email that Failed
+
+List the emails that may not have reached Gmail, with the reason where the logs show it:
+
+```bash
+source .venv/bin/activate
+python3 scripts/list_undelivered_mail.py --env prod --out-dir ~/undelivered-mail
+```
+
+The script is read-only. It prints counts only. The names, subjects and reasons are in the two files it writes, so keep those private.
+
+It checks each email against the Gmail forwarder's logs for as far back as they go. The logs are kept for 120 days, as long as the emails. Raising the retention does not bring back older logs, so for a while the older emails can only be compared by the hour ("1 of these 3 did not reach Gmail").
+
+| Note in the list | Meaning |
+| ---------------- | ------- |
+| Last attempt failed: ... | Gmail refused the email, or the error type given stopped it |
+| Started but never finished | The attempt was cut off, usually by the 60-second timeout. Very rarely, Gmail did accept the email |
+| Google rejected the sign-in token | It is waiting on the retry queue |
+| No record of this email | It never reached the forwarder. Check the Gmail forwarder queue and DLQ |
+
+For the full error, search the Gmail forwarder logs for the SES message ID from the list. The logs contain addresses and subjects, so do not share them.
+
+### Redriving Failed Gmail Emails
+
+Fix the cause first. Otherwise the emails only fail again. Emails over about 7.5 MB used to fail every time; once the [media upload](ARCHITECTURE.md#large-emails) is deployed, a redrive delivers them.
+
+A redrive sends the emails to the Gmail forwarder queue. It works for the Gmail DLQ and the retry DLQ, needs write access to both queues, and does not show any email:
+
+```bash
+export AWS_PROFILE=ses-mail
+queue_arn() {
+  aws sqs get-queue-attributes --attribute-names QueueArn \
+    --queue-url "$(aws sqs get-queue-url --queue-name "$1" --query QueueUrl --output text)" \
+    --query Attributes.QueueArn --output text
+}
+
+# For the retry DLQ, use ses-mail-gmail-forwarder-retry-dlq-test as the source
+aws sqs start-message-move-task \
+  --source-arn "$(queue_arn ses-mail-gmail-forwarder-dlq-test)" \
+  --destination-arn "$(queue_arn ses-mail-gmail-forwarder-test)" \
+  > /dev/null && echo "Redrive started"
+```
+
+Always give the destination. Without it, SQS cannot move events that EventBridge wrote to the DLQ itself.
+
+Wait a few minutes, then check that the DLQ is empty. An email that fails again returns after about 30 minutes. The email itself must still be in S3, where it is kept for 90 days.
+
+Redriving an email that Gmail had already accepted delivers it twice. This is possible if its last attempt timed out, so search Gmail for it first.
+
+### When the Retry Processor Fails
+
+The execution's error says why. No mail is lost in any of these cases.
+
+| Error | What to do |
+| ----- | ---------- |
+| `TokenStillExpired` | [Refresh the token](#refreshing-oauth-tokens), which starts the processor again |
+| `MessagesNotDelivered` | [Find the cause](#finding-an-email-that-failed) and fix it. Wait 15 minutes for the messages to reappear, then start the processor again. After 3 failed attempts a message moves to the retry DLQ |
+| `MessageNotDeleted` | Check the processor role's `sqs:DeleteMessage` permission. Wait 15 minutes, then start it again. One email may arrive twice |
+| `MessageLimitReached` | There were more than 400 messages. Start it again |
+| `QueueReadError` | Check that the queue exists and the role's permissions, then start it again |
+| `States.DataLimitExceeded` | One message is too large for the processor. Wait until it reaches the retry DLQ after 3 runs, then [redrive it](#redriving-failed-gmail-emails), which does not use the processor |
+
+See [Manual Retry Processing](RECOVERY.md#manual-retry-processing) for how to start it. Do not run two at once.
 
 ## OAuth Token Management
 

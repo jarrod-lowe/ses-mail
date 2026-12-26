@@ -147,12 +147,14 @@ AWS_PROFILE=ses-mail aws stepfunctions start-execution \
 
 **What happens:**
 
-1. Step Function reads messages from retry queue (batches of 10)
-2. Invokes Gmail Forwarder Lambda with original SES events
-3. Implements exponential backoff (30s, 60s, 120s intervals)
-4. Deletes successfully processed messages
-5. Moves permanently failed messages to DLQ
-6. Continues until retry queue is empty
+1. Step Function reads messages from the retry queue, one at a time
+2. Invokes Gmail Forwarder Lambda with the original event
+3. Deletes the message if the email was delivered
+4. Leaves it on the queue if delivery failed. It reappears after 15 minutes, and moves to the retry DLQ after 3 attempts
+5. Stops if Google still rejects the token
+6. Otherwise continues until the retry queue is empty, up to 400 messages
+
+The execution fails if it leaves any mail behind. See [When the Retry Processor Fails](OPERATIONS.md#when-the-retry-processor-fails).
 
 ## Monitoring Retry Processing
 

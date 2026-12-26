@@ -39,6 +39,9 @@ class FakeAWS:
     def __init__(self):
         self.versions, self.tags, self.bodies = [], {}, {}
         self.rules, self.logged = {}, []
+        self.attempts = []       # Rows for the query that explains failures
+        self.retention = 30
+        self.oldest_log = NOW - timedelta(days=40)
         self.matched, self.success = {}, {}
         self.fail = set()        # Operations that raise AccessDenied
         self.fail_tags = set()   # Message IDs whose tags can't be read
@@ -103,13 +106,30 @@ class FakeAWS:
             response['NextToken'] = 'more'
         return response
 
-    def start_query(self, **_kwargs):
+    def describe_log_groups(self, logGroupNamePrefix):
+        self.check('describe_log_groups')
+        group = {'logGroupName': logGroupNamePrefix}
+        if self.retention:
+            group['retentionInDays'] = self.retention
+        return {'logGroups': [{'logGroupName': logGroupNamePrefix + '-other', 'retentionInDays': 1}, group]}
+
+    def start_query(self, queryString, startTime, **_kwargs):
         self.check('start_query')
-        return {'queryId': 'q'}
+        if 'sort @timestamp asc' in queryString:
+            rows = []
+            if self.oldest_log:
+                oldest = max(self.oldest_log, datetime.fromtimestamp(startTime, timezone.utc))
+                rows = [{'@timestamp': oldest.strftime('%Y-%m-%d %H:%M:%S.000'), '@ptr': 'x'}]
+        elif 'result="success"' in queryString:
+            rows = [{'messageId': i, 'n': '1'} for i in self.logged]
+        else:
+            self.check('failure_notes')
+            rows = self.attempts
+        return {'queryId': rows}
 
     def get_query_results(self, queryId):
         return {'status': 'Complete', 'results': [
-            [{'field': 'messageId', 'value': i}, {'field': 'n', 'value': '1'}] for i in self.logged]}
+            [{'field': k, 'value': v} for k, v in row.items()] for row in queryId]}
 
     def get_queue_attributes(self, QueueUrl, AttributeNames):
         self.check('get_queue_attributes')
@@ -296,6 +316,104 @@ class TestHourComparison:
         aws.logged = ['msg-ok']
         aws.matched, aws.success = {recent: 1, OLD_HOUR: 1}, {OLD_HOUR: 1}
         assert ids(build(aws), 'metric_gap') == []
+
+
+def attempt_row(ses_id, message, when, error='', error_type=''):
+    row = {'messageId': ses_id, 'message': message, 'lastTime': str(when)}
+    return {**row, 'lastError': error, 'lastType': error_type} if error else row
+
+
+class TestLogCoverage:
+    def test_retention_limits_coverage_less_a_day(self, aws):
+        assert lum.find_log_start(aws, 'g', NOW) == NOW - timedelta(days=29)
+
+    def test_raised_retention_does_not_claim_deleted_logs(self, aws):
+        aws.retention = 120
+        assert lum.find_log_start(aws, 'g', NOW) == NOW - timedelta(days=40)
+
+    def test_logs_kept_for_ever(self, aws):
+        aws.retention = None
+        assert lum.find_log_start(aws, 'g', NOW) == NOW - timedelta(days=40)
+
+    def test_emails_are_checked_one_by_one_as_far_back_as_the_logs_go(self, aws):
+        aws.retention, aws.oldest_log = 120, NOW - timedelta(days=100)
+        aws.add('msg-a', OLD_HOUR, 'forward-to-gmail')
+        aws.add('msg-b', OLD_HOUR, 'forward-to-gmail')
+        aws.logged = ['msg-b']
+        aws.matched, aws.success = {OLD_HOUR: 2}, {OLD_HOUR: 1}
+        report = build(aws)
+        assert ids(report, 'no_success') == ['msg-a']
+        assert ids(report, 'metric_gap') == []
+
+    @pytest.mark.parametrize('minutes_after_oldest,exact', [(-1, False), (1, False), (66, True)])
+    def test_email_near_the_start_of_the_logs(self, aws, minutes_after_oldest, exact):
+        aws.oldest_log = THIS_HOUR - timedelta(days=10)
+        aws.add('msg-edge', aws.oldest_log + timedelta(minutes=minutes_after_oldest), 'forward-to-gmail')
+        assert ids(build(aws), 'no_success') == (['msg-edge'] if exact else [])
+
+    @pytest.mark.parametrize('break_logs', [
+        lambda aws: aws.fail.add('describe_log_groups'), lambda aws: setattr(aws, 'oldest_log', None)])
+    def test_without_logs_every_hour_is_compared(self, aws, break_logs):
+        hour = THIS_HOUR - timedelta(days=3)
+        aws.add('msg-a', hour, 'forward-to-gmail')
+        aws.matched, aws.success = {hour: 1}, {OLD_HOUR: 1}
+        break_logs(aws)
+        report = build(aws)
+        assert ids(report, 'no_success') == [] and 'no_success' in report.unchecked
+        assert ids(report, 'metric_gap') == ['msg-a']
+        assert report.problems
+
+
+class TestFailureNotes:
+    STARTED, FAILED, QUEUED = 'Processing email forward to Gmail', 'Action result', 'Queued message for retry'
+    REFUSED = ('Gmail API error: <HttpError 413 when requesting https://example.com returned '
+               '"alice@example.com Zebra">')
+
+    @pytest.mark.parametrize('rows,note', [
+        ([], 'The Gmail forwarder has no record of this email'),
+        ([(STARTED, 1)], 'Started but never finished (probably timed out)'),
+        ([('Email received by forwarder', 1)], 'Started but never finished (probably timed out)'),
+        ([(STARTED, 1), (FAILED, 2, REFUSED, 'RuntimeError')],
+         'Last attempt failed: Gmail refused it (HTTP 413, email too large)'),
+        ([(FAILED, 2, REFUSED, 'RuntimeError'), (STARTED, 9)],
+         'Started but never finished (probably timed out). '
+         'An earlier attempt failed: Gmail refused it (HTTP 413, email too large)'),
+        ([(FAILED, 2, REFUSED), (FAILED, 5, 'x', 'TimeoutError'), (FAILED, 3, REFUSED)],
+         'Last attempt failed: error type TimeoutError'),
+        ([(STARTED, 1), (QUEUED, 2)], 'Google rejected the sign-in token, so it was put aside to be tried again'),
+    ])
+    def test_notes(self, aws, rows, note):
+        aws.add('msg-a', NOW - timedelta(days=3), 'forward-to-gmail')
+        aws.attempts = [attempt_row('msg-a', *row) for row in rows] + [attempt_row('msg-other', self.FAILED, 9, 'x')]
+        finding, = build(aws).findings['no_success']
+        assert finding.note == note
+
+    def test_written_out_times_are_understood(self):
+        assert lum.log_time('2026-12-18 02:10:00.000') == lum.log_time(str(NOW.timestamp() * 1000))
+        assert lum.log_time('nonsense') == 0
+
+    @pytest.mark.parametrize('error_type,error', [
+        ('', 'alice@example.com Zebra'), ('alice@example.com', 'x'), ('RuntimeError', 'emails/msg-1 Zebra'),
+        ('', 'Failed to fetch email from S3: emails/msg-1'), ('RuntimeError', REFUSED)])
+    def test_error_text_is_never_quoted(self, error_type, error):
+        reason = lum.failure_reason(error_type, error)
+        assert reason and not any(secret in reason for secret in SECRETS)
+
+    def test_note_is_only_in_the_private_files(self, aws, tmp_path, capsys):
+        aws.add('msg-a', NOW - timedelta(days=3), 'forward-to-gmail')
+        aws.logged = ['msg-ok']
+        aws.attempts = [attempt_row('msg-a', self.STARTED, 1)]
+        assert run_main(aws, tmp_path / 'out') == 0
+        assert 'never finished' not in ''.join(capsys.readouterr())
+        for path in (tmp_path / 'out').iterdir():
+            assert 'Started but never finished' in path.read_text(encoding='utf-8-sig')
+
+    def test_failed_search_still_lists_the_email(self, aws):
+        aws.add('msg-a', NOW - timedelta(days=3), 'forward-to-gmail')
+        aws.fail = {'failure_notes'}
+        report = build(aws)
+        assert ids(report, 'no_success') == ['msg-a']
+        assert report.problems
 
 
 class TestLogs:

@@ -128,7 +128,7 @@ SES Mail is a serverless email receiving and forwarding system built on AWS that
      - Lambda: `ses-mail-gmail-forwarder-{env}`
      - Fetches email from S3
      - Authenticates with Gmail API using OAuth
-     - Imports message to Gmail inbox
+     - Imports message to Gmail inbox (large emails as a [media upload](#large-emails))
      - Does NOT delete from S3 (lifecycle policy handles cleanup after 90 days)
      - This prevents race conditions when multiple actions process the same email
 
@@ -574,8 +574,9 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 2. **Gmail Forwarder Queue**: `ses-gmail-forwarder-{env}`
    - Source: EventBridge Event Bus
    - Consumer: Gmail forwarder Lambda
-   - Visibility timeout: 5 minutes
-   - DLQ: `ses-gmail-forwarder-dlq-{env}`
+   - Visibility timeout: 6 minutes (6 times the Lambda timeout), which is also the wait before a failed email is tried again
+   - Max receive count: 5, so an email that keeps failing reaches the DLQ after about 30 minutes
+   - DLQ: `ses-mail-gmail-forwarder-dlq-{env}`. EventBridge also writes here if it cannot reach the queue
 
 3. **Bouncer Queue**: `ses-bouncer-{env}`
    - Source: EventBridge Event Bus
@@ -595,7 +596,7 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 **Common Configuration:**
 
 - Long polling enabled (20s wait time)
-- Redrive policy: 3 attempts before DLQ
+- Redrive policy: 3 attempts before DLQ, unless stated above
 - CloudWatch alarms on DLQ depth and message age
 
 ### EventBridge Pipes
@@ -686,8 +687,8 @@ A duplicate is still possible if a publish worked but its response was lost.
 **Configuration:**
 
 - Runtime: Python 3.12
-- Memory: 128 MB
-- Timeout: 5 minutes
+- Memory: 1024 MB, enough to hold the largest email. More memory also gives Lambda more CPU and network speed
+- Timeout: 60 seconds. The Gmail client gives up on a stalled connection after 45 seconds, so that the failure is logged
 - X-Ray Active tracing
 - Lambda layers: Google API client libraries
 
@@ -715,8 +716,19 @@ A duplicate is still possible if a publish worked but its response was lost.
 4. Fetch email from S3
 5. Parse MIME message
 6. Import to Gmail using `users.messages.import` API
-7. Delete email from S3
-8. If OAuth error: Queue to retry queue and exit
+7. If OAuth error: Queue to retry queue and exit. This is not counted as a success
+
+The response holds `batchItemFailures`, the SQS message ID of each failed email, and `requeued`, the number of emails put on the retry queue.
+
+Each attempt first logs "Email received by forwarder" with the SES message ID. Every failure that the function can catch logs "Action result" with `result` `failure`, the same ID and an error type. An attempt with the first line and no result was killed part way, usually by the timeout.
+
+##### Large Emails
+
+Gmail appears to limit a JSON request to about 10 MB (seen in practice, not documented), and base64 makes an email a third larger. Emails over 5 MB are therefore sent as a resumable media upload, which Gmail accepts up to 50 MB. SES accepts at most 40 MB. The bytes are sent exactly as stored in S3. Smaller emails still use the JSON request. Both need only the `gmail.insert` scope.
+
+##### Gmail Duplicates
+
+Every step delivers "at least once", so an email can arrive in Gmail twice. This happens if Gmail accepted an email but the function did not find out (a timeout or lost connection), or if an email has several Gmail targets and a later one failed.
 
 #### Bouncer Lambda
 
@@ -880,6 +892,8 @@ Entity types stored in same table using generic PK/SK:
 
    Target: SQS queue `ses-gmail-forwarder-{env}`
 
+   If the queue cannot be reached, EventBridge retries for 24 hours (up to 185 attempts), then writes the event to the Gmail forwarder DLQ. A queue policy allows this for this rule only.
+
 2. **Bouncer Rule** (`route-to-bouncer-{env}`):
 
    ```json
@@ -912,19 +926,30 @@ Entity types stored in same table using generic PK/SK:
 
 **Workflow:**
 
-1. Receive SQS messages from retry queue (batch of 10)
-2. For each message:
-   - Invoke Gmail forwarder Lambda
-   - Wait for response
-   - If success: Delete from retry queue
-   - If failure: Retry with exponential backoff (30s, 60s, 120s)
-   - If permanent failure: Move to retry DLQ
-3. Continue processing until retry queue empty
+1. Receive one SQS message from the retry queue
+2. Invoke the Gmail forwarder Lambda. If Lambda itself is unavailable or throttled, retry after 30s, 60s and 120s
+3. Act on the response:
+   - Delivered: delete the message
+   - Failed, or the Lambda crashed: leave the message. It reappears after 15 minutes, and moves to the retry DLQ after 3 attempts
+   - Requeued, because Google still rejects the token: delete the message, as the Lambda has queued a fresh copy, and stop
+4. Repeat until the queue is empty
+
+It reads one message at a time so that no message waits long enough to reappear, and large messages cannot exceed the 256 KB state limit.
+
+The execution fails if any mail is left behind, which sets off `ses-mail-stepfunction-retry-processor-failed-{env}`:
+
+| Error | Meaning |
+| ----- | ------- |
+| `TokenStillExpired` | Google still rejects the token |
+| `MessagesNotDelivered` | At least one message failed and was left on the queue |
+| `MessageNotDeleted` | A message was handled but could not be deleted, so it may be delivered again |
+| `MessageLimitReached` | It stopped after 400 messages, to stay within the limit of 25,000 history events |
+| `QueueReadError` | The queue could not be read |
 
 **Execution Trigger:**
 
-- Manual: Via OAuth refresh script
-- Scheduled: Every hour (checks if queue has messages)
+- Via OAuth refresh script
+- Manual: Via AWS Console or CLI
 
 **State Machine:** `ses-mail-canary-monitor-{env}`
 
@@ -975,12 +1000,13 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
    - `ses-mail-gmail-forwarder-dlq-messages-{env}`: DLQ has messages
    - `ses-mail-gmail-forwarder-retry-dlq-messages-{env}`: Retry DLQ has messages
    - `ses-mail-router-enrichment-dlq-messages-{env}`: Router DLQ has messages
+   - `ses-mail-gmail-forwarder-dlq-expiry-{env}`, `ses-mail-gmail-forwarder-retry-queue-expiry-{env}`, `ses-mail-gmail-forwarder-retry-dlq-expiry-{env}` and `ses-mail-router-enrichment-dlq-expiry-{env}`: A message has waited for 7 days. SQS deletes it 14 days after it was first sent
 
 3. **Lambda Error Alarms**:
    - Per-function alarms on error rates
 
 4. **Queue Age Alarms**:
-   - Alert if messages older than threshold
+   - Alert if messages older than threshold (15 minutes for the Gmail forwarder queue, to allow for two retries)
 
 5. **Canary Monitoring Alarms**:
    - `ses-mail-canary-failure-detected-{env}`: Any canary test failure
@@ -991,6 +1017,12 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
    - `ses-mail-no-rule-matched-{env}`: An email matched no routing rule
    - `ses-mail-router-dead-letter-errors-{env}`: Lambda could not write to the router DLQ
    - `ses-mail-router-async-events-dropped-{env}`: Lambda gave up on a router event
+
+7. **Delivery Alarms** (see [Gmail Delivery Alarms](OPERATIONS.md#gmail-delivery-alarms) for what to do):
+   - `ses-mail-gmail-rule-failed-invocations-{env}`: EventBridge could not put an email on the Gmail forwarder queue
+   - `ses-mail-gmail-rule-dlq-failures-{env}`: EventBridge could not write to the Gmail forwarder DLQ either
+   - `ses-mail-ses-receipt-publish-failure-{env}`: SES failed to write an email to S3 or to notify SNS
+   - `ses-mail-ses-receipt-publish-expired-{env}`: SES gave up on an email
 
 **Log Groups:**
 
@@ -1003,7 +1035,7 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
 - `/aws/lambda/ses-mail-canary-sender-{env}`
 - `/aws/states/ses-mail-canary-monitor-{env}`
 
-**Retention:** 30 days (configurable)
+**Retention:** 120 days for the router and Gmail forwarder, as long as the raw emails are kept, so that any stored email can be traced. 30 days or less for the others.
 
 **Structured Logging:**
 
@@ -1180,7 +1212,7 @@ def get_routing_decision(email):
 1. **Automatic retry queueing**: Lambda detects a rejected token and queues mail for retry
 2. **Alerting**: The retry queue depth alarm fires on the first queued message, and the hourly canary fails
 3. **Manual refresh**: Administrator runs script to get new token
-4. **Automatic replay**: Script triggers Step Function to process retry queue
+4. **Automatic replay**: Script triggers Step Function to process retry queue. It stops if the new token is rejected too
 
 **Benefits:**
 
@@ -1576,7 +1608,7 @@ Each SMTP IAM user has inline policy restricting `ses:SendEmail` and `ses:SendRa
 
 1. **Long Polling (SQS)**: Reduces receive latency from ~1s to <100ms
 2. **EventBridge Pipes**: Managed polling eliminates cold starts
-3. **Lambda Memory**: 128 MB standard allocation (minimal cold start impact)
+3. **Lambda Memory**: 128 MB standard allocation, 1024 MB for the Gmail forwarder
 4. **DynamoDB Single-Item Queries**: GetItem vs. Scan
 5. **S3 Transfer Acceleration**: Not enabled (not needed for single-region)
 
@@ -1599,8 +1631,8 @@ Each SMTP IAM user has inline policy restricting `ses:SendEmail` and `ses:SendRa
 
 1. **PAY_PER_REQUEST DynamoDB**: No idle capacity costs
 2. **S3 Lifecycle**: Delete emails after 7 days
-3. **Lambda Memory**: All functions use 128MB (right-sized for workload)
-4. **CloudWatch Log Retention**: 30 days (not indefinite)
+3. **Lambda Memory**: 128 MB, except the Gmail forwarder (1024 MB, to hold large emails)
+4. **CloudWatch Log Retention**: 30 days, or 120 for the router and Gmail forwarder (not indefinite)
 5. **X-Ray Sampling**: 1% (not 100%)
 6. **SQS Long Polling**: Reduces API calls
 

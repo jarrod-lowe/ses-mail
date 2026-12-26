@@ -3,8 +3,8 @@
 List received emails that may not have reached Gmail, grouped by type of failure.
 
 This script is read-only. It compares the emails kept in S3 with the routing
-decision recorded on each one, the Gmail forwarder's logs (kept for 30 days) and
-hourly CloudWatch metrics (for older email). JMAP delivery is ignored.
+decision recorded on each one, the Gmail forwarder's logs (for as far back as they
+go) and hourly CloudWatch metrics (for older email). JMAP delivery is ignored.
 
 PRIVACY: the terminal only ever shows counts. Addresses, subjects and message IDs
 go only to an HTML file and a CSV file in --out-dir, readable by you alone. Error
@@ -60,7 +60,8 @@ GMAIL = 'forward-to-gmail'
 KNOWN_ACTIONS = {GMAIL, 'deliver-to-jmap', 'store', 'bounce', 'silent-drop'}
 
 SETTLE_TIME = timedelta(hours=2)        # Newer emails may still be on their way
-LOG_WINDOW = timedelta(days=29)         # Logs are kept 30 days; stay clear of the edge
+LOG_MARGIN = timedelta(days=1)          # Stay clear of the edge of the logs' retention
+LOG_WORKERS = 4                         # Log queries at once; AWS allows about 5 result checks a second
 BOUNDARY = timedelta(minutes=5)         # Email received just before the hour it was routed in
 KEPT_FOR = timedelta(days=120)          # 90 days current + 30 days as an old version
 LOG_QUERY_LIMIT = 10000                 # Logs Insights maximum
@@ -155,6 +156,7 @@ class Report:
     env: str
     now: datetime
     days: int
+    logs_from: Optional[datetime] = None                # Emails since then were checked in the logs
     findings: Dict[str, List[Finding]] = field(default_factory=lambda: {k: [] for k in CATEGORIES})
     queues: Dict[str, Optional[int]] = field(default_factory=dict)
     unchecked: Set[str] = field(default_factory=set)    # Categories that could not be checked
@@ -296,36 +298,138 @@ def read_hourly_metrics(cloudwatch, env: str, start: datetime, end: datetime) ->
     return values['matched'], values['success']
 
 
+def find_log_start(logs, log_group: str, now: datetime,
+                   sleep: Callable[[float], None] = time.sleep) -> datetime:
+    """
+    Return the time from which the forwarder's logs are complete.
+
+    That is the later of the retention limit and the oldest event present: raising
+    the retention does not bring back logs that were already deleted.
+    """
+    groups = logs.describe_log_groups(logGroupNamePrefix=log_group)['logGroups']
+    group = next((g for g in groups if g['logGroupName'] == log_group), None)
+    if group is None:
+        raise CheckError('the log group does not exist')
+    limit = now - KEPT_FOR - LOG_MARGIN  # No email is older than this
+    if group.get('retentionInDays'):  # Not set if logs are kept for ever
+        limit = max(limit, now - timedelta(days=group['retentionInDays']) + LOG_MARGIN)
+    rows = run_log_query(logs, log_group, 'fields @timestamp | sort @timestamp asc | limit 1',
+                         int(limit.timestamp()), int(now.timestamp()), sleep)
+    if not rows:
+        raise CheckError('the logs are empty')
+    oldest = datetime.fromisoformat(rows[0]['@timestamp']).replace(tzinfo=timezone.utc)
+    return max(limit, oldest)
+
+
+def run_log_query(logs, log_group: str, query: str, first: int, last: int,
+                  sleep: Callable[[float], None]) -> List[Dict[str, str]]:
+    """Run one Logs Insights query and return its rows."""
+    query_id = logs.start_query(logGroupName=log_group, startTime=first, endTime=last,
+                                limit=LOG_QUERY_LIMIT, queryString=query)['queryId']
+    for _ in range(LOG_QUERY_TIMEOUT):
+        response = logs.get_query_results(queryId=query_id)
+        if response['status'] not in ('Scheduled', 'Running'):
+            break
+        sleep(1)
+    if response['status'] != 'Complete':
+        raise CheckError('a log search did not finish')
+    return [{f['field']: f['value'] for f in row} for row in response['results']]
+
+
+def search_logs(logs, log_group: str, query: str, start: datetime, end: datetime,
+                sleep: Callable[[float], None]) -> List[Dict[str, str]]:
+    """
+    Run a query over a long period, in parts small enough not to hit the result limit.
+
+    A query that groups events can return the same group once for each part.
+    """
+    def search(first: int, last: int) -> List[Dict[str, str]]:
+        rows = run_log_query(logs, log_group, query, first, last, sleep)
+        if len(rows) < LOG_QUERY_LIMIT:
+            return rows
+        if last <= first:  # Results may have been cut off, and the period can't be split again
+            raise CheckError('a log search returned too many results')
+        middle = (first + last) // 2
+        return search(first, middle) + search(middle + 1, last)
+
+    week, final = 7 * 86400, int(end.timestamp())
+    parts = [(first, min(first + week - 1, final)) for first in range(int(start.timestamp()), final + 1, week)]
+    with ThreadPoolExecutor(LOG_WORKERS) as pool:
+        return [row for rows in pool.map(lambda part: search(*part), parts) for row in rows]
+
+
 def read_logged_successes(logs, log_group: str, start: datetime, end: datetime,
                           sleep: Callable[[float], None] = time.sleep) -> Set[str]:
     """Return the SES message IDs that Gmail accepted, according to the forwarder's logs."""
-    def query(first: int, last: int) -> Set[str]:
-        query_id = logs.start_query(
-            logGroupName=log_group, startTime=first, endTime=last, limit=LOG_QUERY_LIMIT,
-            queryString='filter message="Action result" and result="success" '
-                        '| stats count() as n by messageId')['queryId']
-        for _ in range(LOG_QUERY_TIMEOUT):
-            response = logs.get_query_results(queryId=query_id)
-            if response['status'] not in ('Scheduled', 'Running'):
-                break
-            sleep(1)
-        if response['status'] != 'Complete':
-            raise CheckError('a log search did not finish')
-        rows = response['results']
-        if len(rows) >= LOG_QUERY_LIMIT:  # Results may have been cut off
-            if last <= first:
-                raise CheckError('a log search returned too many results')
-            middle = (first + last) // 2
-            return query(first, middle) | query(middle + 1, last)
-        return {f['value'] for row in rows for f in row if f['field'] == 'messageId'}
+    rows = search_logs(logs, log_group,
+                       'filter message="Action result" and result="success" '
+                       '| stats count() as n by messageId', start, end, sleep)
+    return {row['messageId'] for row in rows if 'messageId' in row}
 
-    found: Set[str] = set()
-    first, final = int(start.timestamp()), int(end.timestamp())
-    while first <= final:
-        last = min(first + 7 * 86400 - 1, final)
-        found |= query(first, last)
-        first = last + 1
-    return found
+
+def read_failure_notes(logs, log_group: str, wanted: Set[str], start: datetime, end: datetime,
+                       sleep: Callable[[float], None] = time.sleep) -> Dict[str, str]:
+    """Explain, from the forwarder's logs, why each of the wanted emails was not delivered."""
+    started, queued, failed = 'started', 'queued', 'failed'
+    kinds = {'Email received by forwarder': started, 'Processing email forward to Gmail': started,
+             'Queued message for retry': queued, 'Action result': failed}
+    rows = search_logs(logs, log_group,
+                       'filter message in ["Email received by forwarder", "Processing email forward to Gmail", '
+                       '"Queued message for retry"] or (message="Action result" and result="failure") '
+                       '| stats max(@timestamp) as lastTime, latest(error) as lastError, '
+                       'latest(error_type) as lastType by messageId, message', start, end, sleep)
+    last: Dict[str, Dict[str, Tuple[float, str]]] = {}  # Per email: the last event of each kind
+    for row in rows:
+        ses_id, kind = row.get('messageId'), kinds.get(row.get('message', ''))
+        if ses_id in wanted and kind:
+            event = (log_time(row.get('lastTime', '')),
+                     failure_reason(row.get('lastType', ''), row.get('lastError', '')) if kind == failed else '')
+            events = last.setdefault(ses_id, {})
+            events[kind] = max(events.get(kind, event), event)
+
+    notes = {}
+    for ses_id in wanted:
+        events = last.get(ses_id, {})
+        reason = events[failed][1] if failed in events else ''
+        latest_kind = max(events, key=lambda kind: (events[kind][0], kind != started)) if events else ''
+        if latest_kind == started:
+            notes[ses_id] = 'Started but never finished (probably timed out)'
+            if reason:
+                notes[ses_id] += f'. An earlier attempt failed: {reason}'
+        elif latest_kind == queued:
+            notes[ses_id] = 'Google rejected the sign-in token, so it was put aside to be tried again'
+        elif latest_kind == failed:
+            notes[ses_id] = f'Last attempt failed: {reason}'
+        else:
+            notes[ses_id] = 'The Gmail forwarder has no record of this email'
+    return notes
+
+
+def log_time(value: str) -> float:
+    """Read a time from a log query, which may be in milliseconds or written out."""
+    try:
+        return float(value)
+    except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp() * 1000
+    except ValueError:
+        return 0.0
+
+
+def failure_reason(error_type: str, error: str) -> str:
+    """Describe a logged error without quoting it, because its text may hold personal data."""
+    status = re.search(r'HttpError (\d{3})\b', error)
+    if status:
+        meaning = {'400': ', request not accepted', '413': ', email too large', '429': ', too many requests'}
+        return f"Gmail refused it (HTTP {status[1]}{meaning.get(status[1], '')})"
+    if error.startswith('Failed to fetch email from S3'):
+        return 'the stored email could not be read'
+    if error.startswith(('No forward-to-gmail targets', 'Missing originalMessageId')):
+        return 'the routing record was incomplete'
+    if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,59}', error_type):
+        return f'error type {error_type}'
+    return 'error type not recorded'
 
 
 def read_queue_count(sqs, account: str, region: str, name: str) -> int:
@@ -699,6 +803,9 @@ def render_html(report: Report) -> str:
         f'<p>Mail system: {esc(report.env)}. Covers the {report.days} days to {esc(nz_time(report.now))}, '
         'New Zealand time. This file contains personal information, so keep it private.</p>',
     ]
+    if report.logs_from:
+        parts.append(f'<p>Emails received since {esc(nz_time(report.logs_from))} were checked one by one in the '
+                     'delivery logs. Older ones could only be compared by the hour.</p>')
     if report.problems:
         parts.append('<div class="warn"><p><strong>This report is incomplete.</strong></p><ul>'
                      + ''.join(f'<li>{esc(p)}</li>' for p in report.problems) + '</ul></div>')
@@ -793,7 +900,17 @@ def build_report(session, env: str, region: str, days: int, now: datetime) -> Re
     # Whole hours, so that each hourly metric can be compared with all of its emails
     this_hour = now.replace(minute=0, second=0, microsecond=0)
     first_hour = this_hour - timedelta(days=days)
-    first_log_hour = max(first_hour, this_hour - LOG_WINDOW)
+    logs, log_group = client('logs'), f'/aws/lambda/ses-mail-gmail-forwarder-{env}'
+    log_start = attempt('How far back the Gmail delivery logs go',
+                        lambda: find_log_start(logs, log_group, now))
+    # The first whole hour for which every email, and those just before it, is in the logs.
+    # With no usable logs, compare every hour.
+    first_log_hour = this_hour
+    if log_start is not None:
+        first_log_hour = (log_start + BOUNDARY).replace(minute=0, second=0, microsecond=0)
+        if first_log_hour < log_start + BOUNDARY:
+            first_log_hour += HOUR
+        first_log_hour = min(max(first_hour, first_log_hour), this_hour)
     logs_from = first_log_hour - BOUNDARY
 
     emails = list_emails(s3, bucket, first_hour - BOUNDARY)
@@ -807,10 +924,19 @@ def build_report(session, env: str, region: str, days: int, now: datetime) -> Re
 
     # Recent email is checked one by one in the logs, older email by hourly metrics
     rules = attempt('Routing rules', lambda: read_rules(client('dynamodb'), f'ses-mail-email-routing-{env}'))
-    delivered = attempt('Gmail delivery logs', lambda: read_logged_successes(
-        client('logs'), f'/aws/lambda/ses-mail-gmail-forwarder-{env}', logs_from, now))
+    delivered = None
+    if log_start is not None:
+        delivered = attempt('Gmail delivery logs', lambda: read_logged_successes(logs, log_group, logs_from, now))
 
     other = classify(report, emails, rules, delivered, logs_from)
+    failed = report.findings['no_success']
+    if delivered is not None:
+        report.logs_from = logs_from
+    if failed:
+        reasons = attempt('The reasons for failed deliveries', lambda: read_failure_notes(
+            logs, log_group, {f.email.ses_id for f in failed}, logs_from, now))
+        for f in failed:
+            f.note = (reasons or {}).get(f.email.ses_id, '')
     if delivered is None:
         report.unchecked.add('no_success')
     elif not delivered and report.findings['no_success']:
@@ -830,8 +956,8 @@ def build_report(session, env: str, region: str, days: int, now: datetime) -> Re
                 shortfalls = {h: n for h, n in find_shortfalls(matched, success).items() if h < first_log_hour}
                 gaps, unexplained = classify_metric_gaps(emails, shortfalls, delivered or set())
                 report.findings['metric_gap'] = gaps
-                report.notes.append('The hourly comparison can miss some failures: emails put aside to be tried '
-                                    'again are counted as accepted, and so are repeat deliveries.')
+                report.notes.append('The hourly comparison is an estimate: it can miss a failure if another email '
+                                    'was delivered twice, and can list an email that was delivered late.')
                 if shortfalls:
                     report.notes.append('Hourly comparison: estimated emails that did not reach Gmail: '
                                         f'{sum(shortfalls.values())} (hours affected: {len(shortfalls)})')
