@@ -85,6 +85,66 @@ resource "aws_ses_receipt_rule" "shared" {
   ]
 }
 
+# CloudWatch alarm for receipt rule errors, which SES may retry
+# When joining another deployment, the rule that receives mail is the shared one. It has
+# the same name, and the metric has no rule set dimension, so this covers both.
+resource "aws_cloudwatch_metric_alarm" "ses_receipt_publish_failure" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-ses-receipt-publish-failure-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "PublishFailure"
+  namespace           = "AWS/SES"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when SES fails to write an incoming email to S3 or to notify SNS (${var.environment}). SES may retry for up to 36 hours."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    RuleName = aws_ses_receipt_rule.main.name
+  }
+
+  tags = {
+    Name        = "ses-mail-ses-receipt-publish-failure-alarm-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+  }
+}
+
+# CloudWatch alarm for receipt rule actions that SES gave up on
+resource "aws_cloudwatch_metric_alarm" "ses_receipt_publish_expired" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-ses-receipt-publish-expired-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "PublishExpired"
+  namespace           = "AWS/SES"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when SES gives up processing an incoming email (${var.environment}). It may be missing from S3, or in S3 but never routed."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    RuleName = aws_ses_receipt_rule.main.name
+  }
+
+  tags = {
+    Name        = "ses-mail-ses-receipt-publish-expired-alarm-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+  }
+}
+
 # SES Configuration Set for outbound email tracking and metrics
 resource "aws_ses_configuration_set" "outbound" {
   name = "ses-mail-outbound-${var.environment}"

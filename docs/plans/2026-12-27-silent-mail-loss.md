@@ -1,8 +1,10 @@
 # Silent mail loss: findings and proposed fixes
 
 Date: 27 December 2026 (NZDT). Status: **proposal**. The router part
-(step 1 of the order of work) is **built on branch, not deployed**. Nothing else
-has been fixed. The findings and line numbers describe the code before that fix.
+(step 1 of the order of work) is built. The Gmail parts of steps 2 to 4, and the
+SES alarms, are **built on branch, not deployed**. The JMAP and bouncer parts, the
+SNS redrive policy and step 5 are not built. The findings and line numbers
+describe the code before these fixes.
 
 Paths are under `terraform/modules/ses-mail/` unless they start with `docs/`.
 "Confirmed" means read in the code and reproduced by a test, or checked against
@@ -146,6 +148,21 @@ subscription. **Fix:** add both.
 `monitoring_enabled = false` removes every alarm and custom metric.
 **Fix:** always create the loss alarms.
 
+### 13. Large and slow emails to Gmail (found later)
+
+- **Large emails failed every time.** The forwarder sent each email as base64
+  within a JSON request, which Gmail limits to about 10 MB (inferred from which
+  sizes failed, and how quickly). After three attempts they went to the
+  dead-letter queue.
+- **Other emails ran out of time or memory.** The function had 128 MB, nearly all
+  of it in use, and often reached its 30-second timeout.
+- **It was hard to tell which email failed.** Logs lasted 30 days but emails 120,
+  and some failures were logged without the message ID.
+
+**Fix:** a media upload for emails over 5 MB, 1024 MB of memory, a 60-second
+timeout, 120 days of router and forwarder logs, and the message ID on every
+logged failure. **Built on branch, not deployed.**
+
 ### Deliberate drops worth a decision
 
 - Spam, viruses and DMARC rejects are dropped (`lambda/router_enrichment.py:436-438`),
@@ -161,7 +178,7 @@ subscription. **Fix:** add both.
   some entries succeeded. The second is solved by retrying only failed entries
   within the run, then raising.
 - **Handlers:** duplicates are already possible, as every AWS hop is "at least
-  once". Raise the visibility timeouts to 180 s (Gmail) and 360 s (JMAP).
+  once". Raise the visibility timeouts to 360 s (Gmail, built) and 360 s (JMAP).
 - **Proper answer:** the delivery ledger below. A handler checks it before
   delivering and marks it afterwards. A crash between the two gives a duplicate,
   never a loss.
@@ -216,6 +233,9 @@ can be counted, and recovered, for about 120 days rather than 90.
    add the dead-letter queue and alarms (items 1, 2, 3, 6, 7, 9).
    **Built on branch, not deployed.**
 2. EventBridge queue policies, retries and alarm (8).
-3. Retry processor (5, 10).
+   **Gmail rule built on branch, not deployed.** JMAP and bouncer not built.
+3. Retry processor (5, 10). **Built on branch, not deployed.**
 4. Handler `messageId`, visibility timeouts, SES and SNS alarms (11, 12).
+   **Gmail and SES parts, the 7-day alarms (4) and item 13 built on branch, not
+   deployed.** JMAP, the SNS redrive policy and item 12 not built.
 5. Ledger, reconciliation and replay (4).

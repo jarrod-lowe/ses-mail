@@ -6,6 +6,7 @@ It processes enriched email events from EventBridge and imports emails into Gmai
 """
 
 import base64
+import io
 import json
 import os
 from http import HTTPStatus
@@ -16,6 +17,8 @@ from botocore.exceptions import ClientError
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaIoBaseUpload, build_http
+from google_auth_httplib2 import AuthorizedHttp
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from google.auth.exceptions import RefreshError
@@ -41,6 +44,16 @@ METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 S3_PREFIX = 'emails'  # Hardcoded to match ses.tf configuration
 GMAIL_USER_ID = 'me'
 DEFAULT_LABEL_IDS = ['INBOX', 'UNREAD']
+
+# Emails over this many raw bytes are sent as a media upload, which Gmail accepts
+# up to 50 MB. A JSON request appears to be limited to about 10 MB (seen in
+# practice, not documented), including the base64 encoding that makes the email a
+# third larger. SES accepts at most 40 MB.
+MEDIA_UPLOAD_THRESHOLD_BYTES = 5 * 1024 * 1024
+
+# Must be below the Lambda timeout (60 seconds, lambda.tf), so that a stalled
+# connection is reported as an error rather than killing the function.
+GMAIL_HTTP_TIMEOUT_SECONDS = 45
 
 # X-Ray HTTP metadata keys (matching aws_xray_sdk.core.models.http)
 XRAY_HTTP_URL = "url"
@@ -169,15 +182,25 @@ def lambda_handler(event, context):
         context: Lambda context object
 
     Returns:
-        dict: Response with results for each processed message
+        dict: batchItemFailures, holding the SQS messageId of each failed message,
+            and requeued, the number of emails moved to the retry queue because
+            Google rejected the token. Requeued emails have not been delivered.
     """
     _ = context  # Unused but required by Lambda handler signature
     logger.info("Received SQS event", extra={"messageCount": len(event.get('Records', []))})
+
+    # Logged first, so that an attempt that is killed part way can be traced
+    for record in event.get('Records', []):
+        logger.info("Email received by forwarder", extra={
+            "messageId": get_ses_message_id(record),
+            "sqsMessageId": record.get('messageId')
+        })
 
     results = []
     service = None
     success_count = 0
     failure_count = 0
+    requeued_count = 0
 
     try:
         # Build Gmail service with fresh access token
@@ -189,8 +212,11 @@ def lambda_handler(event, context):
             result = process_sqs_record(record, service)
             results.append(result)
 
-            # Track success/failure counts
-            if result.get('status') == 'ok':
+            # Track counts. A requeued email has not been delivered, so it is
+            # neither a success nor a failure.
+            if result.get('action') == 'queued_for_retry':
+                requeued_count += 1
+            elif result.get('status') == 'ok':
                 success_count += 1
             else:
                 failure_count += 1
@@ -201,16 +227,19 @@ def lambda_handler(event, context):
         logger.info("Processed messages", extra={
             "totalCount": len(results),
             "successCount": success_count,
-            "failureCount": failure_count
+            "failureCount": failure_count,
+            "requeuedCount": requeued_count
         })
 
         return {
             'statusCode': HTTPStatus.OK,
             'batchItemFailures': [
-                {'itemIdentifier': r['receiptHandle']}
+                {'itemIdentifier': r['sqsMessageId']}
                 for r in results
                 if r.get('status') == 'error'
-            ]
+            ],
+            # The retry processor stops when this is above zero
+            'requeued': requeued_count
         }
 
     except Exception as e:
@@ -233,30 +262,37 @@ def lambda_handler(event, context):
             batch_item_failures = []
             records = event.get('Records', [])
             for record in records:
-                receipt_handle = record.get('receiptHandle')
+                sqs_message_id = record.get('messageId')
                 try:
                     queue_for_retry(record, error_context)
+                    requeued_count += 1
                     # Successfully queued - do NOT add to batch failures
                     # This lets SQS delete the message from the original queue
                     logger.info("Successfully queued message for retry - allowing SQS to delete from source queue", extra={
-                        "receiptHandle": receipt_handle
+                        "messageId": get_ses_message_id(record),
+                        "sqsMessageId": sqs_message_id
                     })
                 except Exception as queue_error:
                     logger.error("Failed to queue message for retry - adding to batch failures for SQS retry", extra={
-                        "receiptHandle": receipt_handle,
+                        "sqsMessageId": sqs_message_id,
                         "queueError": str(queue_error)
                     })
+                    log_failed_delivery(record, queue_error)
                     # Only add to failures if we FAILED to queue for retry
                     # This will cause SQS to retry, which will attempt to queue again
-                    batch_item_failures.append({'itemIdentifier': receipt_handle})
+                    batch_item_failures.append({'itemIdentifier': sqs_message_id})
 
             return {
                 'statusCode': HTTPStatus.OK,
-                'batchItemFailures': batch_item_failures
+                'batchItemFailures': batch_item_failures,
+                'requeued': requeued_count
             }
 
         # Not a token expiration error - log and re-raise
         logger.exception("Error processing SQS messages", extra={"error": str(e)})
+        if service is None:  # Otherwise process_sqs_record has logged the email
+            for record in event.get('Records', []):
+                log_failed_delivery(record, e)
         raise
 
 
@@ -312,6 +348,41 @@ def is_token_expired_error(exception: Exception) -> bool:
             return True
 
     return False
+
+
+def get_ses_message_id(record: Dict[str, Any]) -> str:
+    """Return the SES message ID in an SQS record, or 'unknown'. Never raises."""
+    try:
+        body = json.loads(record['body'])
+        return body.get('detail', body).get('originalMessageId') or 'unknown'
+    except Exception:
+        return 'unknown'
+
+
+def log_failed_delivery(record: Dict[str, Any], error: BaseException, ses_message: Dict[str, Any] | None = None,
+                        source: str | None = None, recipient: str | None = None,
+                        destination: str | None = None) -> None:
+    """
+    Log which email failed. Never raises, so it cannot hide the original error.
+
+    Every failure must be logged here: the dashboard and
+    scripts/list_undelivered_mail.py find failed emails by this line.
+    """
+    try:
+        logger.error("Action result", extra={
+            "messageId": get_ses_message_id(record),
+            "sqsMessageId": record.get('messageId'),
+            "sender": source or 'unknown',
+            "subject": extract_subject(ses_message, max_length=64) if ses_message else '(no subject)',
+            "recipient": recipient or 'unknown',
+            "action": "forward-to-gmail",
+            "result": "failure",
+            "target": destination or 'unknown',  # Gmail destination
+            "error": str(error),
+            "error_type": type(error).__name__
+        })
+    except Exception:
+        pass
 
 
 def queue_for_retry(sqs_record: Dict[str, Any], error_context: Dict[str, Any]) -> None:
@@ -394,9 +465,9 @@ def process_sqs_record(record, service):
         service: Authenticated Gmail API service
 
     Returns:
-        dict: Result with messageId, gmail_id, and status
+        dict: Result with status, sqsMessageId and, if delivered, the Gmail IDs
     """
-    receipt_handle = record.get('receiptHandle')
+    sqs_message_id = record.get('messageId')
 
     # Create X-Ray subsegment at the beginning so it's accessible in except block
     subsegment = xray_recorder.begin_subsegment('process_gmail_forward')  # type: ignore[attr-defined]
@@ -584,13 +655,14 @@ def process_sqs_record(record, service):
             'messageId': message_id,
             'results': results,
             'status': 'ok',
-            'receiptHandle': receipt_handle
+            'sqsMessageId': sqs_message_id
         }
 
     except (RuntimeError, ValueError, HttpError, ClientError, json.JSONDecodeError, RefreshError) as e:
         # Check if this is a token expiration error
         if is_token_expired_error(e):
             logger.warning("Token expired while processing message - queueing for retry", extra={
+                "messageId": get_ses_message_id(record),
                 "error": str(e)
             })
 
@@ -617,13 +689,16 @@ def process_sqs_record(record, service):
                     'status': 'ok',
                     'action': 'queued_for_retry',
                     'reason': 'Token expired - successfully queued for retry after token refresh',
-                    'receiptHandle': receipt_handle
+                    'sqsMessageId': sqs_message_id
                 }
             except Exception as queue_error:
                 logger.error("Failed to queue message for retry - will be added to batch failures", extra={
+                    "messageId": get_ses_message_id(record),
                     "originalError": str(e),
                     "queueError": str(queue_error)
                 })
+                log_failed_delivery(record, queue_error, ses_message=ses_message, source=source,
+                                    recipient=recipient, destination=destination)
 
                 # Add error details to X-Ray subsegment
                 if subsegment:
@@ -635,27 +710,17 @@ def process_sqs_record(record, service):
                 return {
                     'error': f"Token expired and failed to queue: {queue_error}",
                     'status': 'error',
-                    'receiptHandle': receipt_handle
+                    'sqsMessageId': sqs_message_id
                 }
 
         # Not a token expiration error - log and return error
-        logger.exception("Error processing SQS message", extra={"error": str(e)})
+        logger.exception("Error processing SQS message", extra={
+            "messageId": get_ses_message_id(record),
+            "error": str(e)
+        })
 
-        # Log action result for dashboard (if we have enough context)
-        try:
-            logger.error("Action result", extra={
-                "messageId": message_id if message_id is not None else 'unknown',
-                "sender": source if source is not None else 'unknown',
-                "subject": extract_subject(ses_message, max_length=64) if ses_message is not None else '(no subject)',
-                "recipient": recipient if recipient is not None else 'unknown',
-                "action": "forward-to-gmail",
-                "result": "failure",
-                "target": destination if destination is not None else 'unknown',  # Gmail destination
-                "error": str(e)
-            })
-        except Exception:
-            # If logging fails, don't let it crash the error handling
-            pass
+        log_failed_delivery(record, e, ses_message=ses_message, source=source,
+                            recipient=recipient, destination=destination)
 
         # Add error details to X-Ray subsegment
         if subsegment:
@@ -665,8 +730,14 @@ def process_sqs_record(record, service):
         return {
             'error': str(e),
             'status': 'error',
-            'receiptHandle': receipt_handle
+            'sqsMessageId': sqs_message_id
         }
+    except Exception as e:
+        # Anything else, such as a timeout from the Gmail client or MemoryError.
+        # Raising makes Lambda count an error, and SQS tries the email again.
+        log_failed_delivery(record, e, ses_message=ses_message, source=source,
+                            recipient=recipient, destination=destination)
+        raise
     finally:
         # Always end the subsegment
         xray_recorder.end_subsegment()
@@ -798,8 +869,11 @@ def build_gmail_service():
         # Generate fresh access token
         creds = generate_access_token()
 
-        # Build Gmail service with the fresh credentials
-        service = build('gmail', 'v1', credentials=creds, cache_discovery=False)
+        # Build Gmail service with the fresh credentials. This is the client that
+        # build(credentials=...) would create, but with our own timeout.
+        http = build_http()
+        http.timeout = GMAIL_HTTP_TIMEOUT_SECONDS
+        service = build('gmail', 'v1', http=AuthorizedHttp(creds, http=http), cache_discovery=False)
 
         logger.info("Gmail service built successfully")
         return service
@@ -836,9 +910,31 @@ def fetch_raw_email_from_s3(message_id: str) -> bytes:
         raise RuntimeError(f"Failed to fetch email from S3: {e}")
 
 
+class RawEmailUpload(MediaIoBaseUpload):
+    """
+    A resumable upload of the whole email in one request.
+
+    Resumable, because for a non-resumable upload with metadata googleapiclient
+    builds the request with email.generator, which does not copy the bytes as
+    they are. For message/rfc822 it fails on any 8-bit byte.
+    """
+
+    def __init__(self, raw_bytes: bytes):
+        super().__init__(io.BytesIO(raw_bytes), mimetype='message/rfc822',
+                         chunksize=max(len(raw_bytes), 1), resumable=True)
+
+    def has_stream(self):
+        # Send bytes, not a stream. If the connection drops, httplib2 repeats the
+        # request without rewinding a stream, and so would send an empty body.
+        return False
+
+
 def gmail_import(service, raw_bytes: bytes, label_ids: List[str]) -> Dict[str, Any]:
     """
     Import raw MIME email into Gmail and apply labels.
+
+    Emails over MEDIA_UPLOAD_THRESHOLD_BYTES use a media upload. Smaller ones are
+    sent as base64 within the JSON request.
 
     Args:
         service: Gmail API service
@@ -856,22 +952,27 @@ def gmail_import(service, raw_bytes: bytes, label_ids: List[str]) -> Dict[str, A
         if subsegment:
             subsegment.namespace = 'remote'
 
-        # Prepare request body
-        encoded_email = base64.urlsafe_b64encode(raw_bytes).decode('utf-8')
-        body = {
-            'raw': encoded_email,
-            'labelIds': label_ids or None
-        }
+        # Prepare request
+        use_media_upload = len(raw_bytes) > MEDIA_UPLOAD_THRESHOLD_BYTES
+        body: Dict[str, Any] = {'labelIds': label_ids or None}
+        request_args: Dict[str, Any] = {}
+        if use_media_upload:
+            request_args['media_body'] = RawEmailUpload(raw_bytes)
+        else:
+            body['raw'] = base64.urlsafe_b64encode(raw_bytes).decode('utf-8')
 
         # Set HTTP request metadata
         if subsegment:
-            api_url = f'https://gmail.googleapis.com/gmail/v1/users/{GMAIL_USER_ID}/messages/import'
+            upload_path = '/upload' if use_media_upload else ''
+            api_url = f'https://gmail.googleapis.com{upload_path}/gmail/v1/users/{GMAIL_USER_ID}/messages/import'
             subsegment.put_http_meta(XRAY_HTTP_URL, api_url)
             subsegment.put_http_meta(XRAY_HTTP_METHOD, 'POST')
 
             # Add annotations for tracing
             subsegment.put_annotation('email_size_bytes', len(raw_bytes))
-            subsegment.put_annotation('email_size_base64', len(encoded_email))
+            subsegment.put_annotation('media_upload', use_media_upload)
+            if not use_media_upload:
+                subsegment.put_annotation('email_size_base64', len(body['raw']))
             subsegment.put_annotation('label_count', len(label_ids) if label_ids else 0)
 
         # Execute Gmail API call
@@ -879,6 +980,7 @@ def gmail_import(service, raw_bytes: bytes, label_ids: List[str]) -> Dict[str, A
             userId=GMAIL_USER_ID,
             body=body,
             internalDateSource='receivedTime',
+            **request_args,
         ).execute()
 
         # Set HTTP response metadata

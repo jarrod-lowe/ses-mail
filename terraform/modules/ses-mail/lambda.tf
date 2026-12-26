@@ -88,8 +88,11 @@ resource "aws_lambda_function" "router_enrichment" {
 
 # CloudWatch Log Group for router Lambda function
 resource "aws_cloudwatch_log_group" "lambda_router_logs" {
-  name              = "/aws/lambda/${aws_lambda_function.router_enrichment.function_name}"
-  retention_in_days = 30
+  name = "/aws/lambda/${aws_lambda_function.router_enrichment.function_name}"
+
+  # As long as the raw emails are kept (90 days, then 30 as an old version), so
+  # that any email still in S3 can be traced. The logs hold addresses and subjects.
+  retention_in_days = 120
 }
 
 # Archive the Gmail forwarder Lambda function code (single file, no dependencies)
@@ -107,8 +110,15 @@ resource "aws_lambda_function" "gmail_forwarder" {
   handler          = "gmail_forwarder.lambda_handler"
   source_code_hash = data.archive_file.gmail_forwarder_zip.output_base64sha256
   runtime          = "python3.12"
-  timeout          = 30
-  memory_size      = 128
+
+  # Changing the timeout also affects the queue's visibility timeout
+  # (handler-queues.tf), GMAIL_HTTP_TIMEOUT_SECONDS (gmail_forwarder.py) and the
+  # task timeout in stepfunctions/retry-processor.yaml.
+  timeout = 60
+
+  # Enough to hold a 40 MB email, the largest SES accepts. Lambda also gives CPU
+  # and network speed in proportion to memory.
+  memory_size = 1024
 
   # Attach shared layer and Gmail layer for dependencies
   layers = [
@@ -145,8 +155,11 @@ resource "aws_lambda_function" "gmail_forwarder" {
 
 # CloudWatch Log Group for Gmail forwarder Lambda function
 resource "aws_cloudwatch_log_group" "lambda_gmail_forwarder_logs" {
-  name              = "/aws/lambda/${aws_lambda_function.gmail_forwarder.function_name}"
-  retention_in_days = 30
+  name = "/aws/lambda/${aws_lambda_function.gmail_forwarder.function_name}"
+
+  # As long as the raw emails are kept (90 days, then 30 as an old version), so
+  # that any email still in S3 can be traced. The logs hold addresses and subjects.
+  retention_in_days = 120
 }
 
 # Archive the bouncer Lambda function code (single file, no dependencies)
