@@ -1,4 +1,53 @@
 # ===========================
+# Router Enrichment Dead Letter Queue
+# ===========================
+
+# Dead letter queue for the router Lambda. Lambda writes to it directly: SNS
+# invokes the router, so there is no source queue to redrive messages to.
+resource "aws_sqs_queue" "router_enrichment_dlq" {
+  name = "ses-mail-router-enrichment-dlq-${var.environment}"
+
+  # Retain messages for 14 days to allow time for investigation
+  message_retention_seconds = 1209600
+
+  tags = {
+    Name        = "ses-mail-router-enrichment-dlq-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+    Purpose     = "Dead letter queue for router enrichment"
+  }
+}
+
+# CloudWatch alarm for router DLQ messages
+resource "aws_cloudwatch_metric_alarm" "router_enrichment_dlq_alarm" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-router-enrichment-dlq-messages-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 300
+  statistic           = "Maximum"
+  threshold           = 0
+  alarm_description   = "Alert when messages appear in router enrichment DLQ. Each one is an email that reached no handler."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+
+  dimensions = {
+    QueueName = aws_sqs_queue.router_enrichment_dlq.name
+  }
+
+  tags = {
+    Name        = "ses-mail-router-enrichment-dlq-alarm-${var.environment}"
+    Environment = var.environment
+    Service     = "ses-mail"
+  }
+}
+
+# ===========================
 # Gmail Forwarder Queue Infrastructure
 # ===========================
 

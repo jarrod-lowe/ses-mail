@@ -216,6 +216,26 @@ resource "aws_iam_role_policy" "lambda_router_eventbridge_access" {
   policy = data.aws_iam_policy_document.lambda_router_eventbridge_access.json
 }
 
+# IAM policy document for router Lambda to send failed events to its dead letter queue
+data "aws_iam_policy_document" "lambda_router_dlq_access" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "sqs:SendMessage"
+    ]
+    resources = [
+      aws_sqs_queue.router_enrichment_dlq.arn
+    ]
+  }
+}
+
+# IAM policy for router Lambda to send failed events to its dead letter queue
+resource "aws_iam_role_policy" "lambda_router_dlq_access" {
+  name   = "lambda-router-dlq-access-${var.environment}"
+  role   = aws_iam_role.lambda_router_execution.id
+  policy = data.aws_iam_policy_document.lambda_router_dlq_access.json
+}
+
 # IAM role for tag-sync starter Lambda function
 resource "aws_iam_role" "lambda_tag_sync_execution" {
   name               = "ses-mail-lambda-tag-sync-${var.environment}"

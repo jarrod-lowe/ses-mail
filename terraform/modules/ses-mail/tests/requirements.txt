@@ -1,0 +1,5 @@
+# Test-only dependencies (not packaged into any Lambda layer).
+# The Lambda modules also need the repository's top-level requirements.txt.
+pytest
+pyyaml
+python-hcl2

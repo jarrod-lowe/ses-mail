@@ -106,9 +106,11 @@ SES Mail is a serverless email receiving and forwarding system built on AWS that
 
 6. **Routing Decision (Router Lambda)**
    - Lambda: `ses-mail-router-enrichment-{env}`
-   - Performs hierarchical DynamoDB lookups (exact → normalized → wildcard → global)
+   - SNS invokes it directly and asynchronously, with one email per invocation
+   - Performs hierarchical DynamoDB lookups (exact → normalized → wildcard → global), ignoring capitals in the incoming address
    - Extracts security verdicts from SES receipt
-   - Returns routing decision with action and target
+   - Publishes the routing decision, with actions and targets, to the Event Bus
+   - Raises on any failure (see [Router failure behaviour](#router-failure-behaviour))
    - Adds X-Ray annotations for traceability
 
 7. **Event Routing (EventBridge Event Bus)**
@@ -134,7 +136,7 @@ SES Mail is a serverless email receiving and forwarding system built on AWS that
      - SQS queue: `ses-bouncer-{env}`
      - Lambda: `ses-mail-bouncer-{env}`
      - Generates bounce message for:
-       - Policy violations (no routing rule configured)
+       - Policy violations (the matching rule's action is `bounce`)
        - Authentication failures (DKIM/SPF failures without spam/virus/DMARC-reject)
      - Sends via SES
 
@@ -150,6 +152,7 @@ SES Mail is a serverless email receiving and forwarding system built on AWS that
 9. **Error Handling**
    - Each queue has Dead Letter Queue (DLQ)
    - Failed messages move to DLQ after max receive count
+   - The router has its own DLQ, written to by Lambda because SNS invokes it without a queue
    - CloudWatch alarms monitor DLQ depth
    - Step Functions workflow processes retry queue for OAuth token expiration
 
@@ -583,6 +586,12 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
    - Visibility timeout: 15 minutes
    - Message retention: 14 days
 
+5. **Router DLQ**: `ses-mail-router-enrichment-dlq-{env}`
+   - Source: Lambda, when the router fails an event for good
+   - Message body: the original SNS event (the email's metadata, not its content)
+   - Message retention: 14 days
+   - No source queue, so SQS redrive does not work. See [Replaying the Router DLQ](OPERATIONS.md#replaying-the-router-dlq)
+
 **Common Configuration:**
 
 - Long polling enabled (20s wait time)
@@ -629,12 +638,16 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 
 **Environment Variables:**
 
-- `ROUTING_TABLE`: DynamoDB table name
-- `LOG_LEVEL`: INFO
+- `DYNAMODB_TABLE_NAME`: DynamoDB table name
+- `ENVIRONMENT`: Environment name
+- `JMAP_ENABLED`: `true` if JMAP is deployed. If not, `deliver-to-jmap` actions are skipped, and a rule with no other action fails
+- `METRICS_ENABLED`: Whether to publish custom metrics
 
 **IAM Permissions:**
 
 - `dynamodb:GetItem` on routing table
+- `events:PutEvents` on the Event Bus
+- `sqs:SendMessage` on the router DLQ
 - `xray:PutTraceSegments`
 - `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`
 
@@ -646,9 +659,23 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
    - Try normalized match: `ROUTE#user@example.com` (remove +tag)
    - Try domain wildcard: `ROUTE#*@example.com`
    - Try global wildcard: `ROUTE#*`
+   - At each level, try the address as received, then in lower case
 3. Extract security verdicts from SES receipt
 4. Build routing decision with actions and targets
 5. Add X-Ray annotations: messageId, source, action
+
+##### Router failure behaviour
+
+An email is either published to the Event Bus or the invocation fails. It is never reported as a success when it was not routed.
+
+- These all fail: a DynamoDB error; a malformed rule; a rule with no actions, or with a missing or unknown action type; and a rule whose only action is `deliver-to-jmap` when JMAP is not deployed (beside other actions, it is skipped). The router does not fall back to a wider rule. A disabled rule is skipped without being checked.
+- A failure raises before anything is published, so a retry cannot deliver the email twice.
+- If EventBridge rejects an entry, the router retries only that entry, up to 3 attempts in all, and then raises.
+- Lambda retries a failed event twice, over about 3 minutes, and then sends it to the router DLQ. Throttled events are retried for up to 6 hours first.
+- If no rule matches, the email is kept in S3 (`store`) and the `NoRuleMatched` metric is published. This is not a failure.
+- Rules are read for every email and are not cached.
+
+A duplicate is still possible if a publish worked but its response was lost.
 
 #### Gmail Forwarder Lambda
 
@@ -947,6 +974,7 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
 2. **DLQ Alarms**:
    - `ses-mail-gmail-forwarder-dlq-messages-{env}`: DLQ has messages
    - `ses-mail-gmail-forwarder-retry-dlq-messages-{env}`: Retry DLQ has messages
+   - `ses-mail-router-enrichment-dlq-messages-{env}`: Router DLQ has messages
 
 3. **Lambda Error Alarms**:
    - Per-function alarms on error rates
@@ -958,6 +986,11 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
    - `ses-mail-canary-failure-detected-{env}`: Any canary test failure
    - `ses-mail-canary-monitor-errors-{env}`: Monitoring system errors
    - `ses-mail-canary-monitor-stepfunction-failed-{env}`: Step Function execution failures
+
+6. **Router Alarms** (see [Router Alarms](OPERATIONS.md#router-alarms) for what to do):
+   - `ses-mail-no-rule-matched-{env}`: An email matched no routing rule
+   - `ses-mail-router-dead-letter-errors-{env}`: Lambda could not write to the router DLQ
+   - `ses-mail-router-async-events-dropped-{env}`: Lambda gave up on a router event
 
 **Log Groups:**
 
@@ -1085,30 +1118,19 @@ Rules can trigger multiple actions per email. For example, forwarding to Gmail w
 3. Domain wildcard: `*@example.com`
 4. Global wildcard: `*` (catch-all)
 
+DynamoDB keys are case-sensitive, so each level tries the address as received and then in lower case. A rule saved in lower case matches however the address is written. A rule saved with capitals matches only an address written in exactly the same way.
+
 **Implementation:**
 
 ```python
-def lookup_routing_rule(email):
-    # Try exact match
-    rule = dynamodb.get_item(PK=f"ROUTE#{email}")
-    if rule: return rule
+def get_routing_decision(email):
+    for pattern in [email, remove_plus_tag(email), f"*@{domain(email)}", "*"]:
+        for key in [pattern, pattern.lower()]:  # duplicates are skipped
+            rule = dynamodb.get_item(PK=f"ROUTE#{key}")  # errors are raised
+            if rule and rule.enabled: return rule
 
-    # Try normalized (remove +tag)
-    normalized = remove_plus_tag(email)
-    rule = dynamodb.get_item(PK=f"ROUTE#{normalized}")
-    if rule: return rule
-
-    # Try domain wildcard
-    domain = extract_domain(email)
-    rule = dynamodb.get_item(PK=f"ROUTE#*@{domain}")
-    if rule: return rule
-
-    # Try global wildcard
-    rule = dynamodb.get_item(PK="ROUTE#*")
-    if rule: return rule
-
-    # No match - use default (bounce)
-    return default_bounce_rule()
+    # No match - keep in S3, and publish the NoRuleMatched metric
+    return store
 ```
 
 **Benefits:**
@@ -1119,7 +1141,7 @@ def lookup_routing_rule(email):
 
 **Performance:**
 
-- 4 DynamoDB GetItem calls maximum (single-digit milliseconds each)
+- 4 DynamoDB GetItem calls maximum, or 7 if the address has capitals (single-digit milliseconds each)
 - Early exit on first match
 - No scans required (all queries use PK)
 
@@ -1452,6 +1474,7 @@ terraform output myapplications_url
 
 1. **Router Lambda**:
    - `dynamodb:GetItem` on routing table only
+   - `sqs:SendMessage` to the router DLQ only
    - `logs:*` for CloudWatch Logs
    - `xray:*` for tracing
 

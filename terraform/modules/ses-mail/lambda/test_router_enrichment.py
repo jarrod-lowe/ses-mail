@@ -70,7 +70,6 @@ def setup_mocks():
 @pytest.fixture
 def router(setup_mocks):
     """Get the router module with mocks reset."""
-    setup_mocks.lookup_routing_rule.cache_clear()
     # Reset all mocks
     for mock in setup_mocks._test_mocks.values():
         mock.reset_mock()
