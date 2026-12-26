@@ -66,12 +66,20 @@ resource "aws_lambda_function" "router_enrichment" {
     variables = {
       DYNAMODB_TABLE_NAME = aws_dynamodb_table.email_routing.name
       ENVIRONMENT         = var.environment
+      JMAP_ENABLED        = tostring(var.jmap_deployment != null)
       METRICS_ENABLED     = tostring(var.monitoring_enabled)
     }
   }
 
+  # SNS invokes this function asynchronously. Lambda retries a failed event
+  # twice, then discards it unless it has somewhere to put it.
+  dead_letter_config {
+    target_arn = aws_sqs_queue.router_enrichment_dlq.arn
+  }
+
   depends_on = [
     aws_iam_role_policy_attachment.lambda_router_basic_execution,
+    aws_iam_role_policy.lambda_router_dlq_access,
     aws_iam_role_policy.lambda_router_dynamodb_access,
     aws_iam_role_policy.lambda_router_s3_access,
     aws_iam_role_policy_attachment.lambda_router_xray_access

@@ -1,6 +1,8 @@
 # Silent mail loss: findings and proposed fixes
 
-Date: 27 December 2026 (NZDT). Status: **proposal; no fixes made**.
+Date: 27 December 2026 (NZDT). Status: **proposal**. The router part
+(step 1 of the order of work) is **built on branch, not deployed**. Nothing else
+has been fixed. The findings and line numbers describe the code before that fix.
 
 Paths are under `terraform/modules/ses-mail/` unless they start with `docs/`.
 "Confirmed" means read in the code and reproduced by a test, or checked against
@@ -212,6 +214,7 @@ can be counted, and recovered, for about 120 days rather than 90.
 
 1. Router: lower-case lookup, raise on every failure, stop caching misses, and
    add the dead-letter queue and alarms (items 1, 2, 3, 6, 7, 9).
+   **Built on branch, not deployed.**
 2. EventBridge queue policies, retries and alarm (8).
 3. Retry processor (5, 10).
 4. Handler `messageId`, visibility timeouts, SES and SNS alarms (11, 12).

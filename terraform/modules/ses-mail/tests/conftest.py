@@ -50,6 +50,7 @@ def router():
     module = load_lambda("router_enrichment")
     module.ssm.get_parameter.side_effect = RuntimeError("no test token")
     module.eventbridge.put_events.return_value = {"FailedEntryCount": 0, "Entries": [{"EventId": "1"}]}
+    module.PUBLISH_BACKOFF_SECONDS = 0
     return module
 
 

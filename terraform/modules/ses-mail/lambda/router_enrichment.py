@@ -9,11 +9,14 @@ This Lambda function enriches SES email events with routing decisions by:
 5. Publishing enriched events to EventBridge Event Bus for handler dispatch
 
 Invoked by SNS topic subscription (preserves X-Ray tracing context).
+
+Any failure raises, so that Lambda retries the event and then sends it to the
+dead-letter queue. An email must never be reported as routed when it was not.
 """
 
-from functools import lru_cache
 import json
 import os
+import time
 from typing import Dict, Any, List, Optional, Tuple
 
 import boto3
@@ -27,7 +30,16 @@ logger = Logger(service="ses-mail-router-enrichment")
 DYNAMODB_TABLE_NAME = os.environ.get('DYNAMODB_TABLE_NAME')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
 METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
+JMAP_ENABLED = os.environ.get('JMAP_ENABLED', 'false').lower() == 'true'
 EVENT_BUS_NAME = f"ses-mail-email-routing-{ENVIRONMENT}"
+
+# Actions a routing rule may use. 'spam' and 'silent-drop' are not here: the
+# router decides those itself from the SES verdicts, and no handler acts on them.
+RULE_ACTIONS = {'store', 'forward-to-gmail', 'deliver-to-jmap', 'bounce'}
+
+# PutEvents can reject single entries. Total backoff must fit the Lambda timeout.
+PUBLISH_ATTEMPTS = 3
+PUBLISH_BACKOFF_SECONDS = 0.5
 
 # S3 tag value for empty/missing fields
 # Must only contain AWS S3 allowed characters: a-z, A-Z, 0-9, space, +-=._:/@
@@ -243,6 +255,85 @@ def publish_s3_tagging_failure_metric() -> None:
         logger.exception("Error publishing S3 tagging failure metric", extra={"error": str(e)})
 
 
+def publish_no_rule_matched_metric() -> None:
+    """
+    Publish CloudWatch metric when no routing rule matches a recipient.
+
+    Counted once per recipient per attempt, so a retried event counts again.
+    """
+    if not METRICS_ENABLED:
+        return
+
+    try:
+        cloudwatch.put_metric_data(
+            Namespace=f'SESMail/{ENVIRONMENT}',
+            MetricData=[{
+                'MetricName': 'NoRuleMatched',
+                'Value': 1,
+                'Unit': 'Count',
+                'StorageResolution': 60
+            }]
+        )
+    except Exception as e:
+        logger.exception("Error publishing no rule matched metric", extra={"error": str(e)})
+
+
+def publish_events(entries: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Optional[Exception]]:
+    """
+    Publish entries to EventBridge, retrying only the ones it rejects.
+
+    The error is returned rather than raised so that the caller can publish
+    metrics for the entries that were accepted.
+
+    Args:
+        entries: PutEvents entries
+
+    Returns:
+        Tuple of (accepted entries, error or None if all were accepted)
+    """
+    accepted = []
+    pending = entries
+
+    for attempt in range(PUBLISH_ATTEMPTS):
+        if attempt:
+            time.sleep(PUBLISH_BACKOFF_SECONDS * 2 ** (attempt - 1))
+
+        try:
+            response = eventbridge.put_events(Entries=pending)
+        except Exception as e:
+            logger.exception("Error publishing events to EventBridge", extra={
+                "error": str(e),
+                "eventCount": len(pending)
+            })
+            return accepted, e
+
+        if not response.get('FailedEntryCount', 0):
+            return accepted + pending, None
+
+        # Results are in the same order as the entries sent
+        results = response.get('Entries', [])
+        if len(results) != len(pending):
+            return accepted, RuntimeError("EventBridge did not say which events it rejected")
+
+        rejected = []
+        for entry, result in zip(pending, results):
+            if result.get('EventId'):
+                accepted.append(entry)
+            else:
+                logger.error("EventBridge entry error", extra={
+                    "errorCode": result.get('ErrorCode'),
+                    "errorMessage": result.get('ErrorMessage', 'No message'),
+                    "attempt": attempt + 1
+                })
+                rejected.append(entry)
+        pending = rejected
+
+        if not pending:
+            return accepted, None
+
+    return accepted, RuntimeError(f"EventBridge rejected {len(pending)} event(s) after {PUBLISH_ATTEMPTS} attempts")
+
+
 def lambda_handler(event, context):
     """
     Lambda handler for enriching SES email events with routing decisions.
@@ -257,14 +348,17 @@ def lambda_handler(event, context):
 
     Returns:
         dict: Success response
+
+    Raises:
+        Exception: If any record could not be processed or published
     """
     logger.info("Received SNS event for enrichment", extra={"event": event})
 
     if not DYNAMODB_TABLE_NAME:
         raise ValueError("DYNAMODB_TABLE_NAME environment variable must be set")
 
-    success_count = 0
     failure_count = 0
+    processing_error = None
     events_to_publish = []
 
     # SNS sends events as Records array
@@ -273,6 +367,7 @@ def lambda_handler(event, context):
             logger.warning("Skipping non-SNS record", extra={"eventSource": record.get('EventSource')})
             continue
 
+        ses_message_id = 'unknown'
         try:
             # Extract SES message from SNS
             sns_message = json.loads(record['Sns']['Message'])
@@ -311,11 +406,24 @@ def lambda_handler(event, context):
             }
 
             events_to_publish.append(enriched_event)
-            success_count += 1
 
         except Exception as e:
-            logger.exception("Error enriching SNS record", extra={"error": str(e)})
+            logger.exception("Error enriching SNS record", extra={
+                "messageId": ses_message_id,
+                "error": str(e)
+            })
             failure_count += 1
+            processing_error = e
+
+    # Raise before publishing anything: Lambda retries the whole event, so an
+    # email published now would be delivered again by the retry
+    if processing_error:
+        publish_metrics(0, failure_count)
+        raise RuntimeError(
+            f"Failed to process {failure_count} record(s): {type(processing_error).__name__}"
+        ) from processing_error
+
+    success_count = 0
 
     # Publish enriched events to EventBridge Event Bus
     if events_to_publish:
@@ -331,53 +439,37 @@ def lambda_handler(event, context):
                 "spam_count": actions.get('spam', {}).get('count', 0)
             })
 
-        try:
-            response = eventbridge.put_events(Entries=events_to_publish)
+        accepted, publish_error = publish_events(events_to_publish)
+        success_count = len(accepted)
+        failure_count = len(events_to_publish) - success_count
 
-            # Check for failed entries
-            if response.get('FailedEntryCount', 0) > 0:
-                logger.error("Failed to publish events to EventBridge", extra={
-                    "failedEntryCount": response['FailedEntryCount']
-                })
-                for entry in response.get('Entries', []):
-                    if 'ErrorCode' in entry:
-                        logger.error("EventBridge entry error", extra={
-                            "errorCode": entry['ErrorCode'],
-                            "errorMessage": entry.get('ErrorMessage', 'No message')
-                        })
-                failure_count += response['FailedEntryCount']
-            else:
-                logger.info("Successfully published events to EventBridge", extra={
-                    "eventCount": len(events_to_publish)
-                })
+        # Publish security verdict metrics to CloudWatch
+        # Aggregate counts by reason from all accepted events
+        spam_counts = {'spam': 0, 'virus': 0, 'dmarc-reject': 0, 'auth-fail': 0}
+        for event in accepted:
+            detail = json.loads(event['Detail'])
 
-                # Publish security verdict metrics to CloudWatch
-                # Aggregate counts by reason from all events
-                spam_counts = {'spam': 0, 'virus': 0, 'dmarc-reject': 0, 'auth-fail': 0}
-                for event in events_to_publish:
-                    detail = json.loads(event['Detail'])
+            # Count silent drops (silent-drop action)
+            silent_drop_targets = detail.get('actions', {}).get('silent-drop', {}).get('targets', [])
+            for target_info in silent_drop_targets:
+                reason = target_info.get('reason', 'spam')
+                spam_counts[reason] = spam_counts.get(reason, 0) + 1
 
-                    # Count silent drops (silent-drop action)
-                    silent_drop_targets = detail.get('actions', {}).get('silent-drop', {}).get('targets', [])
-                    for target_info in silent_drop_targets:
-                        reason = target_info.get('reason', 'spam')
-                        spam_counts[reason] = spam_counts.get(reason, 0) + 1
+            # Count auth-fail bounces (bounce action with reason=auth-fail)
+            bounce_targets = detail.get('actions', {}).get('bounce', {}).get('targets', [])
+            for target_info in bounce_targets:
+                if target_info.get('reason') == 'auth-fail':
+                    spam_counts['auth-fail'] = spam_counts.get('auth-fail', 0) + 1
 
-                    # Count auth-fail bounces (bounce action with reason=auth-fail)
-                    bounce_targets = detail.get('actions', {}).get('bounce', {}).get('targets', [])
-                    for target_info in bounce_targets:
-                        if target_info.get('reason') == 'auth-fail':
-                            spam_counts['auth-fail'] = spam_counts.get('auth-fail', 0) + 1
+        publish_spam_metrics(spam_counts)
 
-                publish_spam_metrics(spam_counts)
+        if publish_error:
+            publish_metrics(success_count, failure_count)
+            raise publish_error
 
-        except Exception as e:
-            logger.exception("Error publishing events to EventBridge", extra={
-                "error": str(e),
-                "eventCount": len(events_to_publish)
-            })
-            failure_count += len(events_to_publish)
-            raise
+        logger.info("Successfully published events to EventBridge", extra={
+            "eventCount": success_count
+        })
 
     # Publish custom metrics for success/failure rates
     publish_metrics(success_count, failure_count)
@@ -464,10 +556,12 @@ def decide_action(ses_message: Dict[str, Any]) -> List[Tuple[str, Optional[Any]]
         else:
             # Normal email - follow routing rules
             actions_list, lookup_key, metadata = get_routing_decision(target)
+            if lookup_key is None:
+                publish_no_rule_matched_metric()
 
             # Process each action in the list (multi-action support)
             for action_info in actions_list:
-                action_type = action_info.get('type', 'store')
+                action_type = action_info['type']
                 action_target = action_info.get('target')
 
                 if action_type == 'bounce':
@@ -567,12 +661,18 @@ def get_routing_decision(recipient: str) -> Tuple[List[Dict[str, Any]], Optional
     3. Domain wildcard (e.g., *@example.com)
     4. Global wildcard (e.g., *)
 
+    Each level tries the address as received, then in lower case.
+
     Args:
         recipient: Email address to look up
 
     Returns:
         tuple: (actions list, lookup key, metadata dict)
                actions list contains dicts like {'type': 'forward-to-gmail', 'target': 'me@gmail.com'}
+               lookup key is None only if no rule matched
+
+    Raises:
+        Exception: If a lookup fails or the matching rule is malformed
     """
     logger.info("Looking up routing rule for recipient", extra={"recipient": recipient})
 
@@ -586,14 +686,12 @@ def get_routing_decision(recipient: str) -> Tuple[List[Dict[str, Any]], Optional
             logger.info("Found matching rule", extra={"lookupKey": lookup_key})
 
             # Check if rule is enabled
-            if not rule.get('enabled', True):
+            if not rule['enabled']:
                 logger.info("Rule is disabled, continuing search", extra={"lookupKey": lookup_key})
                 continue
 
-            actions = rule.get('actions', [{'type': 'bounce'}])
-            metadata = rule.get('metadata', {})
             # Return actions list, lookupKey, and metadata
-            return actions, lookup_key, metadata
+            return rule['actions'], lookup_key, rule['metadata']
 
     # No rule found - default to store
     logger.warning("No routing rule found, defaulting to store", extra={"recipient": recipient})
@@ -656,31 +754,31 @@ def generate_lookup_keys(email_address: str) -> List[str]:
     """
     Generate DynamoDB lookup keys in hierarchical order.
 
+    DynamoDB keys are case-sensitive but email addresses are not, in practice.
+    Each level therefore has two keys: the address as received, so that a rule
+    saved with capitals still works, then the address in lower case.
+
     Args:
         email_address: Email address to generate keys for
 
     Returns:
         list: Lookup keys in order of specificity (most to least specific)
     """
-    keys = []
-
-    # 1. Exact match
-    keys.append(f"ROUTE#{email_address}")
-
-    # 2. Normalized match (remove +tag)
-    normalized = normalize_email_address(email_address)
-    if normalized != email_address:
-        keys.append(f"ROUTE#{normalized}")
+    # 1. Exact match, 2. Normalized match (remove +tag)
+    patterns = [email_address, normalize_email_address(email_address)]
 
     # 3. Domain wildcard
     if '@' in email_address:
         domain = email_address.split('@')[1]
-        keys.append(f"ROUTE#*@{domain}")
+        patterns.append(f"*@{domain}")
 
     # 4. Global wildcard
-    keys.append("ROUTE#*")
+    patterns.append("*")
 
-    return keys
+    keys = [f"ROUTE#{variant}" for pattern in patterns for variant in (pattern, pattern.lower())]
+
+    # Remove duplicates, keeping the order
+    return list(dict.fromkeys(keys))
 
 
 def normalize_email_address(email_address: str) -> str:
@@ -728,8 +826,60 @@ def extract_subject(ses_message: Dict[str, Any], max_length: int = 64) -> str:
     return '(no subject)'
 
 
-# Cached result
-@lru_cache(maxsize=32)
+def parse_rule_actions(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """
+    Parse and check the actions of a routing rule.
+
+    Error messages must not include values from the rule, as they may be addresses.
+
+    Args:
+        item: DynamoDB item, in the new format (actions array) or the old one (action/target)
+
+    Returns:
+        list: Actions like {'type': 'forward-to-gmail', 'target': 'me@gmail.com'}
+
+    Raises:
+        ValueError: If there are no actions, or one has a missing, unknown or unavailable type
+    """
+    actions = []
+    if 'actions' in item:
+        # New format: actions is a list of action objects
+        for action_item in item['actions'].get('L', []):
+            action_map = action_item.get('M', {})
+            action_obj = {'type': action_map.get('type', {}).get('S')}
+            if 'target' in action_map:
+                action_obj['target'] = action_map['target'].get('S', '')
+            # Parse mailboxIds for deliver-to-jmap action
+            if 'mailboxIds' in action_map:
+                mailbox_ids_list = action_map['mailboxIds'].get('L', [])
+                action_obj['mailboxIds'] = [mid.get('S', 'inbox') for mid in mailbox_ids_list]
+            actions.append(action_obj)
+    else:
+        # Old format: convert action/target to actions list (backward compatibility)
+        action_obj = {'type': item.get('action', {}).get('S')}
+        old_target = item.get('target', {}).get('S', '')
+        if old_target:
+            action_obj['target'] = old_target
+        actions.append(action_obj)
+
+    if not actions:
+        raise ValueError("Routing rule has no actions")
+    if any(action['type'] not in RULE_ACTIONS for action in actions):
+        raise ValueError("Routing rule has a missing or unknown action type")
+
+    if not JMAP_ENABLED:
+        # Skip JMAP rather than fail, so that turning it off cannot stop the
+        # rule's other actions, such as Gmail. If nothing is left, fail.
+        usable = [action for action in actions if action['type'] != 'deliver-to-jmap']
+        if not usable:
+            raise ValueError("Routing rule only uses deliver-to-jmap but JMAP is not deployed")
+        if len(usable) < len(actions):
+            logger.warning("Skipping deliver-to-jmap action because JMAP is not deployed")
+        actions = usable
+
+    return actions
+
+
 def lookup_routing_rule(route_key: str) -> Optional[Dict[str, Any]]:
     """
     Look up a routing rule in DynamoDB.
@@ -738,82 +888,47 @@ def lookup_routing_rule(route_key: str) -> Optional[Dict[str, Any]]:
         route_key: DynamoDB partition key (e.g., "ROUTE#user@example.com")
 
     Returns:
-        dict: Routing rule or None if not found.
+        dict: Routing rule or None if not found. A disabled rule is only
+              {'enabled': False}, as the rest of it is not checked.
               Contains 'actions' list with dicts like {'type': 'forward-to-gmail', 'target': 'me@gmail.com'}
+
+    Raises:
+        Exception: If DynamoDB fails or the rule is malformed. Neither may be
+                   treated as "no rule", which would misroute the email.
     """
-    try:
-        response = dynamodb.get_item(
-            TableName=DYNAMODB_TABLE_NAME,
-            Key={
-                'PK': {'S': route_key},
-                'SK': {'S': 'RULE#v1'}
-            },
-            ConsistentRead=False  # Eventually consistent reads are cheaper
-        )
+    response = dynamodb.get_item(
+        TableName=DYNAMODB_TABLE_NAME,
+        Key={
+            'PK': {'S': route_key},
+            'SK': {'S': 'RULE#v1'}
+        },
+        ConsistentRead=False  # Eventually consistent reads are cheaper
+    )
 
-        if 'Item' not in response:
-            return None
-
-        # Convert DynamoDB item to Python dict
-        item = response['Item']
-
-        # Parse actions: support both new format (actions array) and old format (action/target)
-        actions = []
-        if 'actions' in item:
-            # New format: actions is a list of action objects
-            for action_item in item['actions'].get('L', []):
-                action_map = action_item.get('M', {})
-                action_obj = {
-                    'type': action_map.get('type', {}).get('S', 'store'),
-                }
-                if 'target' in action_map:
-                    action_obj['target'] = action_map['target'].get('S', '')
-                # Parse mailboxIds for deliver-to-jmap action
-                if 'mailboxIds' in action_map:
-                    mailbox_ids_list = action_map['mailboxIds'].get('L', [])
-                    action_obj['mailboxIds'] = [mid.get('S', 'inbox') for mid in mailbox_ids_list]
-                actions.append(action_obj)
-        else:
-            # Old format: convert action/target to actions list (backward compatibility)
-            old_action = item.get('action', {}).get('S', 'bounce')
-            old_target = item.get('target', {}).get('S', '')
-            action_obj = {'type': old_action}
-            if old_target:
-                action_obj['target'] = old_target
-            actions.append(action_obj)
-
-        rule = {
-            'recipient': item.get('recipient', {}).get('S', ''),
-            'actions': actions,
-            'enabled': item.get('enabled', {}).get('BOOL', True),
-            'description': item.get('description', {}).get('S', ''),
-            'created_at': item.get('created_at', {}).get('S', ''),
-            'updated_at': item.get('updated_at', {}).get('S', ''),
-            'metadata': json.loads(item.get('metadata', {}).get('S', '{}'))
-        }
-
-        return rule
-
-    except ClientError as e:
-        error_code = e.response.get('Error', {}).get('Code')
-        if error_code == 'ResourceNotFoundException':
-            logger.error("DynamoDB table not found", extra={
-                "tableName": DYNAMODB_TABLE_NAME
-            })
-            raise
-        else:
-            logger.error("DynamoDB error looking up route", extra={
-                "routeKey": route_key,
-                "error": str(e)
-            })
-            # On DynamoDB errors, return None to trigger fallback
-            return None
-    except Exception as e:
-        logger.error("Unexpected error looking up route", extra={
-            "routeKey": route_key,
-            "error": str(e)
-        })
+    if 'Item' not in response:
         return None
+
+    # Convert DynamoDB item to Python dict
+    item = response['Item']
+
+    if 'enabled' in item and not isinstance(item['enabled'].get('BOOL'), bool):
+        raise ValueError("Routing rule has an 'enabled' value that is not a boolean")
+    if 'enabled' in item and not item['enabled']['BOOL']:
+        return {'enabled': False}
+
+    metadata = json.loads(item['metadata']['S']) if 'metadata' in item else {}
+    if not isinstance(metadata, dict):
+        raise ValueError("Routing rule metadata is not a JSON object")
+
+    return {
+        'recipient': item.get('recipient', {}).get('S', ''),
+        'actions': parse_rule_actions(item),
+        'enabled': True,
+        'description': item.get('description', {}).get('S', ''),
+        'created_at': item.get('created_at', {}).get('S', ''),
+        'updated_at': item.get('updated_at', {}).get('S', ''),
+        'metadata': metadata
+    }
 
 
 def publish_metrics(success_count: int, failure_count: int) -> None:
@@ -822,7 +937,7 @@ def publish_metrics(success_count: int, failure_count: int) -> None:
 
     Args:
         success_count: Number of successfully enriched messages
-        failure_count: Number of failed enrichments (using fallback)
+        failure_count: Number of messages that could not be processed or published
     """
     if not METRICS_ENABLED:
         return

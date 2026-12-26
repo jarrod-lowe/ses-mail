@@ -7,6 +7,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [Quick Start for Day-to-Day Operations](#quick-start-for-day-to-day-operations)
 - [Quick Command Reference](#quick-command-reference)
 - [Email Routing Management](#email-routing-management)
+- [Router Alarms](#router-alarms)
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
@@ -91,6 +92,12 @@ The system uses DynamoDB to store email routing rules with hierarchical address 
 3. **Domain wildcard**: `ROUTE#*@example.com`
 4. **Global wildcard**: `ROUTE#*` (default catch-all)
 
+**Save addresses in lower case.** Each level tries the address as received, then in lower case. A lower-case rule matches however the sender writes the address. A rule saved with capitals matches only an address written in exactly the same way.
+
+If no rule matches, the email is kept in S3 but delivered to nobody, and the `ses-mail-no-rule-matched-{env}` alarm fires. A `store` rule does not trigger the alarm.
+
+A rule that is malformed does not fall through to a wider rule. The router fails, and the email ends up in the router DLQ. See [Router Alarms](#router-alarms). Disabled rules are skipped without being checked. Changes apply to the next email.
+
 ### DynamoDB Table Structure
 
 **Table Name**: `ses-mail-email-routing-{environment}`
@@ -113,8 +120,10 @@ The system uses DynamoDB to store email routing rules with hierarchical address 
 **Actions Format:**
 
 The `actions` attribute is a list of action objects. Each action has:
-- `type`: `"forward-to-gmail"`, `"bounce"`, or `"store"`
-- `target`: Target email (required for `forward-to-gmail`, omit for others)
+- `type`: `"forward-to-gmail"`, `"deliver-to-jmap"` (skipped if JMAP is not deployed), `"bounce"`, or `"store"`. Anything else fails
+- `target`: Target email for `forward-to-gmail`, or JMAP account ID for `deliver-to-jmap`. Omit for others
+
+There must be at least one action.
 
 Single action example:
 ```json
@@ -311,6 +320,74 @@ AWS_PROFILE=ses-mail aws logs tail /aws/lambda/ses-mail-router-enrichment-test -
 # Check Gmail forwarder logs for delivery
 AWS_PROFILE=ses-mail aws logs tail /aws/lambda/ses-mail-gmail-forwarder-test --follow
 ```
+
+## Router Alarms
+
+These alarms mean that an email may have reached nobody. They exist only where `monitoring_enabled` is `true`, so not in test by default. The router DLQ always exists.
+
+| Alarm | Meaning | What to do |
+| ----- | ------- | ---------- |
+| `ses-mail-router-enrichment-failures-{env}` and `ses-mail-lambda-router-errors-{env}` | An attempt to route an email failed. Lambda retries twice, over about 3 minutes | Find the cause below. If the DLQ alarm does not follow, a retry worked |
+| `ses-mail-router-enrichment-dlq-messages-{env}` | Every attempt failed. The email has not been delivered | Fix the cause, then [replay the DLQ](#replaying-the-router-dlq) within 14 days |
+| `ses-mail-no-rule-matched-{env}` | An email matched no rule. It is in S3 only, for 90 days | Look for "No routing rule found" in the router logs. Add a rule, or a `store` rule if this is deliberate. The email itself is not in the DLQ |
+| `ses-mail-router-async-events-dropped-{env}` | Lambda gave up on an event, after failures or 6 hours of throttling | Check that the router DLQ holds the event, and follow the row above. If the errors alarm did not fire, check Lambda throttling |
+| `ses-mail-router-dead-letter-errors-{env}` | Lambda could not write to the DLQ, so the event is gone. The email is in S3 only, for 90 days | Check that the DLQ exists and that the router role has `sqs:SendMessage` on it. Then find the email in S3 by the time and message ID in the router logs |
+
+**Finding the cause:** search the router logs for "Error enriching SNS record", "EventBridge entry error" or "Error publishing events to EventBridge". They give the SES message ID or the error, but no address. For a bad rule, the "Looking up routing rule for recipient" line just before it, in the same request, shows which address was being looked up. The logs contain addresses and subjects, so do not share them.
+
+### Replaying the Router DLQ
+
+Each message is the original SNS event. There is no source queue, so neither SQS redrive nor the DLQ redrive runbook works. Instead, invoke the router again with the message body.
+
+The body holds the email's metadata: addresses, subject and headers. Do not print it. The commands below keep it in a private temporary directory and then remove it.
+
+1. Check the cause. This shows only the error stored with each message, not the body:
+
+   ```bash
+   DLQ_URL=$(AWS_PROFILE=ses-mail aws sqs get-queue-url \
+     --queue-name ses-mail-router-enrichment-dlq-test --query QueueUrl --output text)
+
+   AWS_PROFILE=ses-mail aws sqs receive-message --queue-url "$DLQ_URL" \
+     --max-number-of-messages 10 --visibility-timeout 0 \
+     --message-attribute-names ErrorCode ErrorMessage RequestID \
+     --query 'Messages[].MessageAttributes'
+   ```
+
+2. Fix the cause. Otherwise the message only fails again and returns to the DLQ.
+
+3. Replay one message. Repeat until it prints "The queue has no messages available":
+
+   ```bash
+   (
+     set -eu
+     export AWS_PROFILE=ses-mail
+     umask 077
+     dir=$(mktemp -d)
+     trap 'rm -rf "$dir"' EXIT
+
+     aws sqs receive-message --queue-url "$DLQ_URL" --max-number-of-messages 1 \
+       --visibility-timeout 300 --output json > "$dir/message.json"
+     if [ ! -s "$dir/message.json" ]; then
+       echo "The queue has no messages available"
+       exit 0
+     fi
+     jq -ej '.Messages[0].Body' "$dir/message.json" > "$dir/event.json"
+
+     # 202 means that Lambda has accepted the event
+     status=$(aws lambda invoke --function-name ses-mail-router-enrichment-test \
+       --invocation-type Event --payload "fileb://$dir/event.json" \
+       --query StatusCode --output text /dev/null)
+     [ "$status" = 202 ] || { echo "Not accepted; message kept"; exit 1; }
+
+     aws sqs delete-message --queue-url "$DLQ_URL" \
+       --receipt-handle "$(jq -r '.Messages[0].ReceiptHandle' "$dir/message.json")"
+     echo "Replayed one message"
+   )
+   ```
+
+4. Wait about 5 minutes, then check that the DLQ is still empty. If a replay fails, the event comes back as a new message.
+
+A replay delivers an email twice only if the first attempt had already published it, for example if the response from EventBridge was lost. If the router logs show a timeout or a connection error after "Publishing event to EventBridge" for that message ID, search the handler logs for an "Action result" with the same ID first. If there is one, delete the message instead of replaying it.
 
 ## OAuth Token Management
 

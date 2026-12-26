@@ -223,7 +223,8 @@ EOT
         properties = {
           metrics = [
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.gmail_forwarder_dlq.name, { stat = "Average", label = "Gmail DLQ" }],
-            ["...", aws_sqs_queue.bouncer_dlq.name, { stat = "Average", label = "Bouncer DLQ" }]
+            ["...", aws_sqs_queue.bouncer_dlq.name, { stat = "Average", label = "Bouncer DLQ" }],
+            ["...", aws_sqs_queue.router_enrichment_dlq.name, { stat = "Maximum", label = "Router DLQ" }]
           ]
           period = 300
           stat   = "Average"
@@ -780,6 +781,53 @@ resource "aws_cloudwatch_metric_alarm" "lambda_router_errors" {
   ok_actions    = [var.alarm_sns_topic_arn]
 }
 
+# CloudWatch Alarm for router events that Lambda could not write to the dead letter queue
+resource "aws_cloudwatch_metric_alarm" "router_dead_letter_errors" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-router-dead-letter-errors-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "DeadLetterErrors"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when Lambda cannot write a failed router event to the router DLQ (${var.environment}). That email reached no handler and can only be recovered from S3."
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = aws_lambda_function.router_enrichment.function_name
+  }
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+}
+
+# CloudWatch Alarm for router events that Lambda gave up on
+# Also covers events that expire while throttled, which are not counted as Errors
+resource "aws_cloudwatch_metric_alarm" "router_async_events_dropped" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-router-async-events-dropped-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "AsyncEventsDropped"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when Lambda gives up on a router event (${var.environment}). The event should be in the router DLQ."
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = aws_lambda_function.router_enrichment.function_name
+  }
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+}
+
 # CloudWatch Alarm for Gmail forwarder Lambda errors
 resource "aws_cloudwatch_metric_alarm" "lambda_gmail_forwarder_errors" {
   count = var.monitoring_enabled ? 1 : 0
@@ -855,6 +903,8 @@ resource "aws_cloudwatch_metric_alarm" "lambda_outbound_metrics_errors" {
 # These alarms monitor custom failure metrics published by Lambda functions.
 # AWS/Lambda Errors alarms (above) only catch unhandled exceptions (OOM, timeout, etc).
 # Business logic failures are caught and handled gracefully, but still indicate problems.
+# The router is the exception: it publishes its failure metric and then raises, so
+# both of its alarms fire.
 
 # CloudWatch Alarm for router enrichment failures (custom metric)
 resource "aws_cloudwatch_metric_alarm" "router_enrichment_failures" {
@@ -868,7 +918,26 @@ resource "aws_cloudwatch_metric_alarm" "router_enrichment_failures" {
   period              = 300
   statistic           = "Sum"
   threshold           = 0
-  alarm_description   = "Alert when router enrichment fails to process messages (${var.environment}). Catches business logic failures like KeyError, DynamoDB errors, or invalid data."
+  alarm_description   = "Alert when router enrichment fails to process messages (${var.environment}). Catches malformed routing rules, DynamoDB errors, invalid data, and events that EventBridge rejects. Lambda retries twice, then sends the event to the router DLQ."
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [var.alarm_sns_topic_arn]
+  ok_actions    = [var.alarm_sns_topic_arn]
+}
+
+# CloudWatch Alarm for emails that match no routing rule (custom metric)
+resource "aws_cloudwatch_metric_alarm" "no_rule_matched" {
+  count = var.monitoring_enabled ? 1 : 0
+
+  alarm_name          = "ses-mail-no-rule-matched-${var.environment}"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "NoRuleMatched"
+  namespace           = "SESMail/${var.environment}"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "Alert when an email matches no routing rule (${var.environment}). It is kept in S3 but delivered to nobody."
   treat_missing_data  = "notBreaching"
 
   alarm_actions = [var.alarm_sns_topic_arn]
