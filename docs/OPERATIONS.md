@@ -127,7 +127,9 @@ The `actions` attribute is a list of action objects. Each action has:
 
 There must be at least one action, not counting skipped ones.
 
-**Don't rely on `deliver-to-jmail` yet.** Nothing receives it until jmail's queue is connected, so keep `forward-to-gmail` on the same rule.
+**Don't rely on `deliver-to-jmail` yet.** Events reach jmail's queue, but jmail doesn't store email yet, so keep `forward-to-gmail` on the same rule.
+
+**`jmail_deployment` needs jmail-email to be deployed first.** Terraform reads the queue's address from SSM, so `make plan` fails if that jmail environment doesn't exist or was removed. Set `jmail_deployment` to `null` to disconnect it.
 
 Single action example:
 ```json

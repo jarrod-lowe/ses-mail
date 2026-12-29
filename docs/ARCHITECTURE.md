@@ -704,7 +704,7 @@ It has the [fields that the event keeper stores](#event-keeper-lambda), with two
 - `recipients` lists only the addresses whose rule asks for jmail. The event keeper stores every recipient.
 - A missing field is `null`. It does not fail, as that would hold up the email's other actions. jmail must refuse such an event.
 
-**Nothing receives it yet.** The EventBridge rule that passes the block to jmail's queue is a later change. Until then, an address whose only action is `deliver-to-jmail` is not delivered anywhere, even with `jmail_deployment` set.
+The [jmail rule](#eventbridge-event-bus) passes the block, and nothing else, to jmail-email's queue. jmail doesn't store email yet, so an address whose only action is `deliver-to-jmail` is not delivered anywhere, even with `jmail_deployment` set.
 
 #### Gmail Forwarder Lambda
 
@@ -986,6 +986,28 @@ Entity types stored in same table using generic PK/SK:
    ```
 
    Target: SQS queue `ses-mail-event-keeper-{env}`. It has no filter on actions, so it matches every email. Retries and DLQ are as for the Gmail Forwarder Rule.
+
+4. **jmail Rule** (`ses-mail-route-to-jmail-{env}`), only where `jmail_deployment` is set:
+
+   ```json
+   {
+     "source": ["ses.email.router"],
+     "detail-type": ["Email Routing Decision"],
+     "detail": {
+       "actions": {
+         "deliver-to-jmail": {
+           "count": [{ "numeric": [">", 0] }]
+         }
+       }
+     }
+   }
+   ```
+
+   Target: jmail-email's SQS queue `received`. Its address is read from the SSM parameter `/published/{jmail_deployment}/jmail-email/received/arn`, which jmail-email publishes.
+
+   - It passes on only [the `jmail` block](#the-jmail-block) (`$.detail.jmail`), because the rest of the event holds the subject and headers.
+   - The target has no IAM role. jmail-email's queue policy decides what gets in, and it names this rule and bus, so do not rename them.
+   - EventBridge retries for 24 hours (up to 185 attempts). There is no DLQ or alarm yet. An event that is not delivered is lost to jmail, but its fields are still stored by the [event keeper](#event-keeper-lambda).
 
 **Logging:**
 
