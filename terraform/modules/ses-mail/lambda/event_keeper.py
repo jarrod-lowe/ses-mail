@@ -29,7 +29,8 @@ EMAIL_BUCKET = os.environ.get('EMAIL_BUCKET')
 # Also in the IAM policy in event-keeper.tf
 KEY_PREFIX = 'jmail-events/'
 
-# Raise this if the stored fields change, so that a reader can tell them apart
+# Raise this if the stored fields change, so that a reader can tell them apart.
+# The router sends jmail the same fields, so change build_jmail_block() there too.
 RECORD_VERSION = 1
 
 VERDICTS = ('spf', 'dkim', 'dmarc', 'spam', 'virus')

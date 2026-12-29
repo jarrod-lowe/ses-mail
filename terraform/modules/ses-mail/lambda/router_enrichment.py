@@ -31,11 +31,17 @@ DYNAMODB_TABLE_NAME = os.environ.get('DYNAMODB_TABLE_NAME')
 ENVIRONMENT = os.environ.get('ENVIRONMENT', 'unknown')
 METRICS_ENABLED = os.environ.get('METRICS_ENABLED', 'true').lower() == 'true'
 JMAP_ENABLED = os.environ.get('JMAP_ENABLED', 'false').lower() == 'true'
+JMAIL_ENABLED = os.environ.get('JMAIL_ENABLED', 'false').lower() == 'true'
 EVENT_BUS_NAME = f"ses-mail-email-routing-{ENVIRONMENT}"
 
 # Actions a routing rule may use. 'spam' and 'silent-drop' are not here: the
 # router decides those itself from the SES verdicts, and no handler acts on them.
-RULE_ACTIONS = {'store', 'forward-to-gmail', 'deliver-to-jmap', 'bounce'}
+RULE_ACTIONS = {'store', 'forward-to-gmail', 'deliver-to-jmap', 'deliver-to-jmail', 'bounce'}
+
+# Version of the fields sent to jmail. The event keeper stores the same fields, so
+# change both together: RECORD_VERSION and build_record() in event_keeper.py.
+JMAIL_VERSION = 1
+JMAIL_VERDICTS = ('spf', 'dkim', 'dmarc', 'spam', 'virus')
 
 # PutEvents can reject single entries. Total backoff must fit the Lambda timeout.
 PUBLISH_ATTEMPTS = 3
@@ -383,6 +389,7 @@ def lambda_handler(event, context):
                 "store": {"count": 0, "targets": []},
                 "forward-to-gmail": {"count": 0, "targets": []},
                 "deliver-to-jmap": {"count": 0, "targets": []},
+                "deliver-to-jmail": {"count": 0, "targets": []},
                 "bounce": {"count": 0, "targets": []},
                 "spam": {"count": 0, "targets": []},
                 "silent-drop": {"count": 0, "targets": []},
@@ -393,15 +400,19 @@ def lambda_handler(event, context):
                 if dest:
                     actions[action_type]["targets"].append(dest)
 
+            detail = {
+                'originalMessageId': ses_message_id,
+                'ses': sns_message,
+                'actions': actions
+            }
+            if actions["deliver-to-jmail"]["count"]:
+                detail['jmail'] = build_jmail_block(sns_message, actions)
+
             # Create enriched event for EventBridge
             enriched_event = {
                 'Source': 'ses.email.router',
                 'DetailType': 'Email Routing Decision',
-                'Detail': json.dumps({
-                    'originalMessageId': ses_message_id,
-                    'ses': sns_message,
-                    'actions': actions
-                }),
+                'Detail': json.dumps(detail),
                 'EventBusName': EVENT_BUS_NAME
             }
 
@@ -434,6 +445,7 @@ def lambda_handler(event, context):
             logger.info("Publishing event to EventBridge", extra={
                 "messageId": detail.get('originalMessageId', 'unknown'),
                 "forward_to_gmail_count": actions.get('forward-to-gmail', {}).get('count', 0),
+                "deliver_to_jmail_count": actions.get('deliver-to-jmail', {}).get('count', 0),
                 "bounce_count": actions.get('bounce', {}).get('count', 0),
                 "store_count": actions.get('store', {}).get('count', 0),
                 "spam_count": actions.get('spam', {}).get('count', 0)
@@ -488,6 +500,57 @@ def lambda_handler(event, context):
     }
 
 
+def build_jmail_block(ses_message: Dict[str, Any], actions: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Pick out the only fields jmail may receive. The rest of the event holds the
+    subject and headers, so the rule to jmail's queue passes on just this block.
+
+    A missing field is None, not an error: jmail refuses the event and sets it
+    aside, and the email's other actions, such as Gmail, are not held up.
+
+    Args:
+        ses_message: SES event message
+        actions: Actions for the event, with their targets
+
+    Returns:
+        dict: The fields for jmail, in the shape the event keeper stores
+    """
+    mail = ses_message.get('mail') or {}
+    receipt = ses_message.get('receipt') or {}
+
+    return {
+        'version': JMAIL_VERSION,
+        'sesMessageId': mail.get('messageId'),
+        'receivedAt': mail.get('timestamp'),
+        # Only the addresses whose rule asks for jmail, each of them once
+        'recipients': list(dict.fromkeys(
+            target['target'] for target in actions['deliver-to-jmail']['targets'])),
+        'verdicts': {
+            name: (receipt.get(f'{name}Verdict') or {}).get('status') for name in JMAIL_VERDICTS
+        },
+        # SES only gives the policy when DMARC failed
+        'dmarcPolicy': receipt.get('dmarcPolicy'),
+        'canaryId': extract_canary_id(mail, actions),
+    }
+
+
+def extract_canary_id(mail: Dict[str, Any], actions: Dict[str, Any]) -> Optional[str]:
+    """
+    Return the canary ID, or None if this is not a canary email.
+
+    Anyone can send the header, so it only counts if a routing rule marked as
+    the canary's matched, as in the event keeper and the Gmail forwarder.
+    """
+    targets = [target for action in actions.values() for target in action['targets']]
+    if not any((target.get('metadata') or {}).get('canary') for target in targets):
+        return None
+
+    for header in mail.get('headers') or []:
+        if header.get('name', '').lower() == 'x-canary-id':
+            return header.get('value') or None
+    return None
+
+
 def decide_action(ses_message: Dict[str, Any]) -> List[Tuple[str, Optional[Any]]]:
     """
     Decide routing action for a single SES event.
@@ -518,6 +581,7 @@ def decide_action(ses_message: Dict[str, Any]) -> List[Tuple[str, Optional[Any]]
     counts = {
         "forward-to-gmail": 0,
         "deliver-to-jmap": 0,
+        "deliver-to-jmail": 0,
         "store": 0,
         "bounce": 0,
         "silent-drop": 0,
@@ -867,15 +931,20 @@ def parse_rule_actions(item: Dict[str, Any]) -> List[Dict[str, Any]]:
     if any(action['type'] not in RULE_ACTIONS for action in actions):
         raise ValueError("Routing rule has a missing or unknown action type")
 
+    # Skip an action that is turned off rather than fail, so that turning it off
+    # cannot stop the rule's other actions, such as Gmail. If nothing is left, fail.
+    turned_off = set()
     if not JMAP_ENABLED:
-        # Skip JMAP rather than fail, so that turning it off cannot stop the
-        # rule's other actions, such as Gmail. If nothing is left, fail.
-        usable = [action for action in actions if action['type'] != 'deliver-to-jmap']
-        if not usable:
-            raise ValueError("Routing rule only uses deliver-to-jmap but JMAP is not deployed")
-        if len(usable) < len(actions):
-            logger.warning("Skipping deliver-to-jmap action because JMAP is not deployed")
-        actions = usable
+        turned_off.add('deliver-to-jmap')
+    if not JMAIL_ENABLED:
+        turned_off.add('deliver-to-jmail')
+
+    skipped = sorted({action['type'] for action in actions} & turned_off)
+    if skipped:
+        actions = [action for action in actions if action['type'] not in turned_off]
+        if not actions:
+            raise ValueError(f"Routing rule only uses {' and '.join(skipped)}, which is turned off here")
+        logger.warning("Skipping actions that are turned off here", extra={"skippedActions": skipped})
 
     return actions
 

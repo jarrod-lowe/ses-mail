@@ -84,4 +84,5 @@ module "ses_mail" {
   canary_gmail_label          = var.canary_gmail_label
   canary_target_email         = var.canary_target_email
   jmap_deployment             = var.jmap_deployment
+  jmail_deployment            = var.jmail_deployment
 }

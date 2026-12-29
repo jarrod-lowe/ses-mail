@@ -44,3 +44,6 @@ backup_mx_records = [
   #   priority = 20  # Higher number = lower preference (SES is priority 10)
   # }
 ]
+
+# jmail environment that receives this environment's email: prod, test, or null for none (the default)
+# jmail_deployment = "test"

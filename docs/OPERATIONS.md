@@ -122,10 +122,12 @@ A rule that is malformed does not fall through to a wider rule. The router fails
 **Actions Format:**
 
 The `actions` attribute is a list of action objects. Each action has:
-- `type`: `"forward-to-gmail"`, `"deliver-to-jmap"` (skipped if JMAP is not deployed), `"bounce"`, or `"store"`. Anything else fails
+- `type`: `"forward-to-gmail"`, `"deliver-to-jmap"` (skipped if JMAP is not deployed), `"deliver-to-jmail"` (skipped if `jmail_deployment` is not set), `"bounce"`, or `"store"`. Anything else fails
 - `target`: Target email for `forward-to-gmail`, or JMAP account ID for `deliver-to-jmap`. Omit for others
 
-There must be at least one action.
+There must be at least one action, not counting skipped ones.
+
+**Don't rely on `deliver-to-jmail` yet.** Nothing receives it until jmail's queue is connected, so keep `forward-to-gmail` on the same rule.
 
 Single action example:
 ```json

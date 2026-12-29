@@ -67,6 +67,7 @@ resource "aws_lambda_function" "router_enrichment" {
       DYNAMODB_TABLE_NAME = aws_dynamodb_table.email_routing.name
       ENVIRONMENT         = var.environment
       JMAP_ENABLED        = tostring(var.jmap_deployment != null)
+      JMAIL_ENABLED       = tostring(var.jmail_deployment != null)
       METRICS_ENABLED     = tostring(var.monitoring_enabled)
     }
   }

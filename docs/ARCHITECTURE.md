@@ -658,6 +658,7 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 - `DYNAMODB_TABLE_NAME`: DynamoDB table name
 - `ENVIRONMENT`: Environment name
 - `JMAP_ENABLED`: `true` if JMAP is deployed. If not, `deliver-to-jmap` actions are skipped, and a rule with no other action fails
+- `JMAIL_ENABLED`: `true` if the environment's `jmail_deployment` is set. If not, `deliver-to-jmail` is skipped or fails in the same way
 - `METRICS_ENABLED`: Whether to publish custom metrics
 
 **IAM Permissions:**
@@ -685,7 +686,7 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 
 An email is either published to the Event Bus or the invocation fails. It is never reported as a success when it was not routed.
 
-- These all fail: a DynamoDB error; a malformed rule; a rule with no actions, or with a missing or unknown action type; and a rule whose only action is `deliver-to-jmap` when JMAP is not deployed (beside other actions, it is skipped). The router does not fall back to a wider rule. A disabled rule is skipped without being checked.
+- These all fail: a DynamoDB error; a malformed rule; a rule with no actions, or with a missing or unknown action type; and a rule left with no action because `deliver-to-jmap` or `deliver-to-jmail` is turned off in this environment (beside other actions, it is skipped). The router does not fall back to a wider rule. A disabled rule is skipped without being checked.
 - A failure raises before anything is published, so a retry cannot deliver the email twice.
 - If EventBridge rejects an entry, the router retries only that entry, up to 3 attempts in all, and then raises.
 - Lambda retries a failed event twice, over about 3 minutes, and then sends it to the router DLQ. Throttled events are retried for up to 6 hours first.
@@ -693,6 +694,17 @@ An email is either published to the Event Bus or the invocation fails. It is nev
 - Rules are read for every email and are not cached.
 
 A duplicate is still possible if a publish worked but its response was lost.
+
+##### The `jmail` block
+
+When a rule uses `deliver-to-jmail`, the router's event also has a `jmail` block beside `actions`. Other events don't have it. It is the only part of the event that jmail may receive, because the rest holds the subject and headers.
+
+It has the [fields that the event keeper stores](#event-keeper-lambda), with two differences:
+
+- `recipients` lists only the addresses whose rule asks for jmail. The event keeper stores every recipient.
+- A missing field is `null`. It does not fail, as that would hold up the email's other actions. jmail must refuse such an event.
+
+**Nothing receives it yet.** The EventBridge rule that passes the block to jmail's queue is a later change. Until then, an address whose only action is `deliver-to-jmail` is not delivered anywhere, even with `jmail_deployment` set.
 
 #### Gmail Forwarder Lambda
 

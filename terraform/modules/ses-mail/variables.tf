@@ -167,3 +167,14 @@ variable "jmap_deployment" {
     error_message = "jmap_deployment must be null, 'prod', or 'test'"
   }
 }
+
+variable "jmail_deployment" {
+  description = "jmail environment that receives this environment's email (prod or test). If null, deliver-to-jmail actions are skipped."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.jmail_deployment == null || contains(["prod", "test"], var.jmail_deployment)
+    error_message = "jmail_deployment must be null, 'prod', or 'test'"
+  }
+}

@@ -4,7 +4,7 @@ List received emails that may not have reached Gmail, grouped by type of failure
 
 This script is read-only. It compares the emails kept in S3 with the routing
 decision recorded on each one, the Gmail forwarder's logs (for as far back as they
-go) and hourly CloudWatch metrics (for older email). JMAP delivery is ignored.
+go) and hourly CloudWatch metrics (for older email). JMAP and jmail delivery are ignored.
 
 PRIVACY: the terminal only ever shows counts. Addresses, subjects and message IDs
 go only to an HTML file and a CSV file in --out-dir, readable by you alone. Error
@@ -57,7 +57,7 @@ WORKERS = 96
 EMAIL_PREFIX = 'emails/'
 SES_SETUP_KEY = EMAIL_PREFIX + 'AMAZON_SES_SETUP_NOTIFICATION'  # Written by SES, not an email
 GMAIL = 'forward-to-gmail'
-KNOWN_ACTIONS = {GMAIL, 'deliver-to-jmap', 'store', 'bounce', 'silent-drop'}
+KNOWN_ACTIONS = {GMAIL, 'deliver-to-jmap', 'deliver-to-jmail', 'store', 'bounce', 'silent-drop'}
 
 SETTLE_TIME = timedelta(hours=2)        # Newer emails may still be on their way
 LOG_MARGIN = timedelta(days=1)          # Stay clear of the edge of the logs' retention
@@ -697,6 +697,8 @@ def classify(report: Report, emails: List[Email], rules: Optional[Dict[str, List
                 add['no_success'].append(Finding(e, CERTAIN))
         if set(actions) == {'deliver-to-jmap'}:
             other['jmap_only'] += 1
+        if set(actions) == {'deliver-to-jmail'}:
+            other['jmail_only'] += 1
     return other
 
 
@@ -973,7 +975,8 @@ def build_report(session, env: str, region: str, days: int, now: datetime) -> Re
     for count, text in (
             (other['too_recent'], 'Arrived in the last 2 hours, so too recent to judge'),
             (other['no_tag_delivered'], 'No routing record, but the logs show they reached Gmail (not listed)'),
-            (other['jmap_only'], 'Sent only to JMAP, not Gmail (not listed)')):
+            (other['jmap_only'], 'Sent only to JMAP, not Gmail (not listed)'),
+            (other['jmail_only'], 'Sent only to jmail, not Gmail (not listed)')):
         if count:
             report.notes.append(f'{text}: {count}')
 
