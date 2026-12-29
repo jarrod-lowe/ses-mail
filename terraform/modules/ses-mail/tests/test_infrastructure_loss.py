@@ -93,6 +93,12 @@ def test_router_knows_whether_jmap_is_deployed():
     assert "jmap_deployment" in json.dumps(environment)
 
 
+def test_router_knows_whether_jmail_is_connected():
+    environment = RESOURCES["aws_lambda_function"]["router_enrichment"]["environment"]
+
+    assert "jmail_deployment" in json.dumps(environment)
+
+
 @pytest.mark.parametrize("handler", ["gmail_forwarder", "jmap_deliverer", "event_keeper"])
 def test_visibility_timeout_is_six_times_the_lambda_timeout(handler):
     """If a message reappears while still being processed it is delivered twice."""

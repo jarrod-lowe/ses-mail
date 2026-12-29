@@ -152,6 +152,7 @@ def full_scenario(aws):
     aws.add('msg-nolog', recent, 'forward-to-gmail')
     aws.add('msg-ok', recent, 'forward-to-gmail')
     aws.add('msg-jmap', recent, 'deliver-to-jmap')
+    aws.add('msg-jmail', recent, 'deliver-to-jmail')
     aws.add('msg-new', NOW - timedelta(minutes=30), 'forward-to-gmail')
     for i in range(3):
         aws.add(f'msg-old{i}', OLD_HOUR + timedelta(minutes=i), 'forward-to-gmail_deliver-to-jmap')
@@ -194,6 +195,7 @@ class TestCategories:
         assert report.findings['dropped'][0].note == 'Reason: spam'
         assert report.findings['bounced'][0].note == 'Sender checks: SPF pass, DKIM fail, DMARC none'
         assert any('Sent only to JMAP' in n for n in report.notes)
+        assert any('Sent only to jmail' in n for n in report.notes)
         assert any('too recent' in n for n in report.notes)
         assert set(report.queues.values()) == {4}
 
