@@ -149,6 +149,12 @@ SES Mail is a serverless email receiving and forwarding system built on AWS that
      - Reasons for silent drop: spam detected, virus detected, DMARC policy=reject
      - Note: Standalone DKIM/SPF failures are bounced (not silent dropped) to notify legitimate senders of misconfiguration
 
+   - **Event Keeper Path** (every email, whatever its action):
+     - SQS queue: `ses-mail-event-keeper-{env}`
+     - Lambda: `ses-mail-event-keeper-{env}`
+     - Stores a few fields of the event in S3 (see [Event Keeper Lambda](#event-keeper-lambda))
+     - Takes no part in delivery, so mail still flows if it fails
+
 9. **Error Handling**
    - Each queue has Dead Letter Queue (DLQ)
    - Failed messages move to DLQ after max receive count
@@ -540,7 +546,10 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 - Versioning: Disabled (not needed for temporary storage)
 - Public access: Blocked (bucket policy allows SES and Lambdas only)
 
-**Object key format:** `emails/{messageId}`
+**Object key format:**
+
+- `emails/{messageId}`: the raw email
+- `jmail-events/{YYYY-MM-DD}/{messageId}.json`: the fields kept by the [event keeper](#event-keeper-lambda), under the UTC day the email was received. They expire after 90 days, like the raw emails
 
 ### Amazon SNS
 
@@ -592,6 +601,13 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
    - Message body: the original SNS event (the email's metadata, not its content)
    - Message retention: 14 days
    - No source queue, so SQS redrive does not work. See [Replaying the Router DLQ](OPERATIONS.md#replaying-the-router-dlq)
+
+6. **Event Keeper Queue**: `ses-mail-event-keeper-{env}`
+   - Source: EventBridge Event Bus, for every router event
+   - Consumer: Event keeper Lambda
+   - Visibility timeout: 3 minutes (6 times the Lambda timeout)
+   - Max receive count: 5, so an event that keeps failing reaches the DLQ after about 15 minutes
+   - DLQ: `ses-mail-event-keeper-dlq-{env}`. EventBridge also writes here if it cannot reach the queue
 
 **Common Configuration:**
 
@@ -747,6 +763,42 @@ Every step delivers "at least once", so an email can arrive in Gmail twice. This
 1. Extract original sender and recipient
 2. Generate bounce message (RFC 3464 format)
 3. Send via SES `send_raw_email`
+
+#### Event Keeper Lambda
+
+**Function:** `ses-mail-event-keeper-{env}`
+
+**Purpose**: Keep what jmail, the planned mail store, needs to receive an email again later. The raw email is not enough, because SES's verdicts and the full list of recipients are only in the router's event.
+
+**Configuration:**
+
+- Runtime: Python 3.12
+- Memory: 128 MB
+- Timeout: 30 seconds
+- Concurrency: 2 at most
+
+**What it stores**, as one JSON object for each email:
+
+| Field | Value |
+| ----- | ----- |
+| `version` | `1`. Goes up if the fields change |
+| `sesMessageId` | SES's ID, which is also the raw email's name in S3 |
+| `receivedAt` | When SES received the email |
+| `recipients` | Every address SES accepted it for |
+| `verdicts` | SES's own results for `spf`, `dkim`, `dmarc`, `spam` and `virus`, as SES gave them |
+| `dmarcPolicy` | The sender's DMARC policy, or `null` if SES gave none |
+| `canaryId` | The canary ID, or `null`. Only read if the matching routing rule is the canary's, as anyone can send the header |
+
+**Privacy**: it stores no subject, headers, sender or content, and logs message IDs only. What it stores does hold recipient addresses, so treat it with the same care as the emails. It can write under `jmail-events/` and can read nothing in the bucket. Its queue and DLQ hold the router's full event, with the subject and headers, as the other handlers' queues do.
+
+**Behaviour:**
+
+- It keeps every email the router handles, including spam, viruses and bounced mail. The verdicts say which those are
+- It only covers email from the day it was deployed. Earlier events cannot be recovered
+- Handling an event twice overwrites the same object
+- It is always on, in both environments, and does not depend on jmail being deployed
+
+**Not built yet**: nothing reads what is stored. A command to send the events to jmail again is a later change.
 
 #### SMTP Credential Manager Lambda
 
@@ -912,6 +964,17 @@ Entity types stored in same table using generic PK/SK:
 
    Target: SQS queue `ses-bouncer-{env}`
 
+3. **Event Keeper Rule** (`ses-mail-route-to-event-keeper-{env}`):
+
+   ```json
+   {
+     "source": ["ses.email.router"],
+     "detail-type": ["Email Routing Decision"]
+   }
+   ```
+
+   Target: SQS queue `ses-mail-event-keeper-{env}`. It has no filter on actions, so it matches every email. Retries and DLQ are as for the Gmail Forwarder Rule.
+
 **Logging:**
 
 - CloudWatch log group: `/aws/events/ses-mail-email-routing-{env}`
@@ -1024,11 +1087,16 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
    - `ses-mail-ses-receipt-publish-failure-{env}`: SES failed to write an email to S3 or to notify SNS
    - `ses-mail-ses-receipt-publish-expired-{env}`: SES gave up on an email
 
+8. **Event Keeper Alarms** (see [Event Keeper Alarms](OPERATIONS.md#event-keeper-alarms) for what to do):
+   - `ses-mail-event-keeper-dlq-messages-{env}` and `ses-mail-event-keeper-dlq-expiry-{env}`: an event could not be stored
+   - `ses-mail-event-keeper-rule-failed-invocations-{env}` and `ses-mail-event-keeper-rule-dlq-failures-{env}`: EventBridge could not hand an event over
+
 **Log Groups:**
 
 - `/aws/lambda/ses-mail-router-enrichment-{env}`
 - `/aws/lambda/ses-mail-gmail-forwarder-{env}`
 - `/aws/lambda/ses-mail-bouncer-{env}`
+- `/aws/lambda/ses-mail-event-keeper-{env}`
 - `/aws/lambda/ses-mail-credential-manager-{env}`
 - `/aws/pipes/ses-email-router-{env}`
 - `/aws/events/ses-mail-email-routing-{env}`
