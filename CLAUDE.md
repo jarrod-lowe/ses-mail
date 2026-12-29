@@ -267,6 +267,7 @@ Lambda functions are in `terraform/modules/ses-mail/lambda/`:
 - `router_enrichment.lambda_handler` - SNS event → DynamoDB lookup → EventBridge Event Bus
 - `gmail_forwarder.lambda_handler` - SQS event → Fetch from S3 → Gmail API import → Delete from S3
 - `bouncer.lambda_handler` - SQS event → Send bounce email via SES
+- `event_keeper.lambda_handler` - SQS event → Store the fields jmail needs in S3
 - `smtp_credential_manager.lambda_handler` - DynamoDB Streams → IAM user creation/deletion for SMTP
 
 ### IAM Role Naming Convention
@@ -275,6 +276,7 @@ Lambda functions are in `terraform/modules/ses-mail/lambda/`:
 - Gmail forwarder: `ses-mail-lambda-gmail-forwarder-{env}`
 - Bouncer: `ses-mail-lambda-bouncer-{env}`
 - SMTP credential manager: `ses-mail-lambda-credential-manager-{env}`
+- Event keeper: `ses-mail-lambda-event-keeper-{env}`
 - Tag sync: `ses-mail-lambda-tag-sync-{env}`
 
 ## Important Conventions

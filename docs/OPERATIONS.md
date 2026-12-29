@@ -9,6 +9,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [Email Routing Management](#email-routing-management)
 - [Router Alarms](#router-alarms)
 - [Gmail Delivery Alarms](#gmail-delivery-alarms)
+- [Event Keeper Alarms](#event-keeper-alarms)
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
@@ -470,6 +471,44 @@ The execution's error says why. No mail is lost in any of these cases.
 | `States.DataLimitExceeded` | One message is too large for the processor. Wait until it reaches the retry DLQ after 3 runs, then [redrive it](#redriving-failed-gmail-emails), which does not use the processor |
 
 See [Manual Retry Processing](RECOVERY.md#manual-retry-processing) for how to start it. Do not run two at once.
+
+## Event Keeper Alarms
+
+The [event keeper](ARCHITECTURE.md#event-keeper-lambda) stores a few fields of every email's event, so that the email can be sent to jmail again later. **These alarms do not mean that mail was lost or delayed.** They mean that an email may be missing from what is kept. They exist only where `monitoring_enabled` is `true`.
+
+| Alarm | Meaning | What to do |
+| ----- | ------- | ---------- |
+| `ses-mail-event-keeper-dlq-messages-{env}` | An event could not be stored after 5 attempts, or EventBridge could not reach the queue | Find the cause in the Lambda's logs, `/aws/lambda/ses-mail-event-keeper-{env}`. Fix it, then redrive the DLQ as below |
+| `ses-mail-event-keeper-dlq-expiry-{env}` | A message has been in the DLQ for 7 days | Redrive it now. SQS deletes it 14 days after it was first sent |
+| `ses-mail-event-keeper-rule-failed-invocations-{env}` | EventBridge gave up putting an event on the queue | Check that the queue exists, and its policy and the EventBridge role. Then redrive the DLQ |
+| `ses-mail-event-keeper-rule-dlq-failures-{env}` | EventBridge could not write to the DLQ either, so the event is gone | Check the DLQ's policy. That email cannot be sent to jmail again, but its delivery was not affected |
+
+To redrive, use the `queue_arn` function from [Redriving Failed Gmail Emails](#redriving-failed-gmail-emails):
+
+```bash
+aws sqs start-message-move-task \
+  --source-arn "$(queue_arn ses-mail-event-keeper-dlq-test)" \
+  --destination-arn "$(queue_arn ses-mail-event-keeper-test)" \
+  > /dev/null && echo "Redrive started"
+```
+
+Always give the destination, as for Gmail. A redrive is safe to repeat, as an event stored twice overwrites itself. Don't read the messages: they hold addresses and subjects.
+
+### Checking that Events are Kept
+
+This compares the number of raw emails and kept events for one UTC day, and shows no names:
+
+```bash
+export AWS_PROFILE=ses-mail
+BUCKET="$(cd terraform/environments/test && terraform output -raw s3_bucket_name)"
+DAY="$(date -u +%Y-%m-%d)"
+aws s3api list-objects-v2 --bucket "$BUCKET" --prefix emails/ --output json \
+  --query "length(Contents[?starts_with(to_string(LastModified), '$DAY')] || \`[]\`)"
+aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "jmail-events/$DAY/" --output json \
+  --query 'length(Contents || `[]`)'
+```
+
+The two can differ by an email or two that arrived at midnight or a moment ago.
 
 ## OAuth Token Management
 
