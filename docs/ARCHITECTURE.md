@@ -816,7 +816,7 @@ Every step delivers "at least once", so an email can arrive in Gmail twice. This
 - Handling an event twice overwrites the same object
 - It is always on, in both environments, and does not depend on jmail being deployed
 
-**Not built yet**: nothing reads what is stored. A command to send the events to jmail again is a later change.
+**What reads it**: only `scripts/refill_jmail.py`, which sends the events to jmail again when you run it. See [Refilling jmail](OPERATIONS.md#refilling-jmail).
 
 #### Raw Email Endpoint
 

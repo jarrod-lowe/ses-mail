@@ -524,7 +524,7 @@ These alarms mean that an email may not have reached jmail. **Delivery to Gmail 
 | ----- | ------- | ---------- |
 | `ses-mail-jmail-dlq-messages-{env}` | EventBridge could not put an event on jmail-email's queue | Fix the cause, then [resend the events](#resending-events-to-jmail) |
 | `ses-mail-jmail-dlq-expiry-{env}` | A message has been in the DLQ for 7 days | Resend it now. SQS deletes it 14 days after it was first sent |
-| `ses-mail-jmail-rule-dlq-failures-{env}` | EventBridge could not write to the DLQ either, so jmail has lost the event | Check the DLQ's policy. The raw email is in S3 for 90 days, and the [event keeper](ARCHITECTURE.md#event-keeper-lambda) should have its fields, but nothing sends those to jmail yet |
+| `ses-mail-jmail-rule-dlq-failures-{env}` | EventBridge could not write to the DLQ either, so jmail has lost the event | Check the DLQ's policy. The raw email is in S3 for 90 days, and the [event keeper](ARCHITECTURE.md#event-keeper-lambda) should have its fields, so [refill jmail](#refilling-jmail) with enough days to cover it |
 
 EventBridge does not retry a permission refusal or a missing queue. It sends the event straight to the DLQ. It retries passing faults, such as throttling, for 24 hours first.
 
@@ -559,6 +559,47 @@ The script sends only the fields meant for jmail, straight to jmail's queue, and
 - An "unreadable" event does not have exactly the fields that the router sends. It stays on the DLQ until you deal with it or it expires.
 
 Resending an event twice is harmless, as jmail recognises a repeat. Don't read the messages: they hold recipient addresses.
+
+### Refilling jmail
+
+`scripts/refill_jmail.py` sends jmail the events of the last 1 to 90 days again, from what the [event keeper](ARCHITECTURE.md#event-keeper-lambda) stored. Use it if jmail lost email, or for email that arrived before its address had a `deliver-to-jmail` rule. **It does not touch Gmail**: it sends straight to jmail's queue.
+
+> **Don't use `--send` yet.** jmail can't store email until a later change to jmail-email. Counting is safe at any time.
+
+1. Count first. This sends nothing:
+
+   ```bash
+   source .venv/bin/activate
+   AWS_PROFILE=ses-mail python3 scripts/refill_jmail.py --env test --days 30
+   ```
+
+2. If the counts look right, send:
+
+   ```bash
+   AWS_PROFILE=ses-mail python3 scripts/refill_jmail.py --env test --days 30 --send
+   ```
+
+It uses the router's own code with **today's** routing rules, so an email goes to jmail if its rule asks for that now, whatever the rule said when the email arrived.
+
+| Count | Meaning |
+| ----- | ------- |
+| Emails in the last N days | Every event found, including any that couldn't be read. The lines below add up to this, unless the script stopped early |
+| Would be sent to jmail, or Sent to jmail | Emails with at least one recipient whose rule has `deliver-to-jmail`. Only those recipients are sent |
+| Left out, spam, virus, DMARC policy, or SPF or DKIM failed | The router doesn't send these to jmail either |
+| Left out, canary email | Test emails from the [canary](#canary-monitoring) |
+| Left out, no recipient for jmail | No recipient's rule has `deliver-to-jmail` now |
+| Undecided, broken routing rule | A recipient's rule has a mistake in it. Nothing was sent for that email, not even to its other recipients. Fix the rule, then run the script again |
+| Unreadable event | The stored event is damaged, has another version, or was deleted during the run |
+| Not sent, SQS kept failing | SQS failed the message several times. Run the script again |
+
+It exits with 1 if any of the last three isn't 0, or if it stopped early. It stops at the first AWS error, such as a missing permission. Running it again is always safe, as jmail recognises a repeat.
+
+**Permissions**: `events:ListTargetsByRule` on the rule `ses-mail-route-to-jmail-{env}`, `sqs:GetQueueUrl` on jmail-email's queue, `s3:ListBucket` and `s3:GetObject` on the email bucket, and `dynamodb:GetItem` on the routing table. Sending also needs `sqs:SendMessage` on the queue.
+
+**Before a large refill:**
+
+- New email waits in jmail's queue behind the refill, and jmail-email's alarm for messages that wait 15 minutes (`jmail-email-{env}-received-waiting`) may go off. Both pass when the queue is empty.
+- The raw emails are also deleted after 90 days, so jmail may not find the oldest ones.
 
 ## Raw Email Endpoint
 
