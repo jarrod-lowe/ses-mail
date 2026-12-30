@@ -10,6 +10,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [Router Alarms](#router-alarms)
 - [Gmail Delivery Alarms](#gmail-delivery-alarms)
 - [Event Keeper Alarms](#event-keeper-alarms)
+- [jmail Delivery Alarms](#jmail-delivery-alarms)
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
@@ -513,6 +514,50 @@ aws s3api list-objects-v2 --bucket "$BUCKET" --prefix "jmail-events/$DAY/" --out
 ```
 
 The two can differ by an email or two that arrived at midnight or a moment ago.
+
+## jmail Delivery Alarms
+
+These alarms mean that an email may not have reached jmail. **Delivery to Gmail is not affected.** They exist only where `jmail_deployment` is set and `monitoring_enabled` is `true`. The DLQ needs only `jmail_deployment`.
+
+| Alarm | Meaning | What to do |
+| ----- | ------- | ---------- |
+| `ses-mail-jmail-dlq-messages-{env}` | EventBridge could not put an event on jmail-email's queue | Fix the cause, then [resend the events](#resending-events-to-jmail) |
+| `ses-mail-jmail-dlq-expiry-{env}` | A message has been in the DLQ for 7 days | Resend it now. SQS deletes it 14 days after it was first sent |
+| `ses-mail-jmail-rule-dlq-failures-{env}` | EventBridge could not write to the DLQ either, so jmail has lost the event | Check the DLQ's policy. The raw email is in S3 for 90 days, and the [event keeper](ARCHITECTURE.md#event-keeper-lambda) should have its fields, but nothing sends those to jmail yet |
+
+EventBridge does not retry a permission refusal or a missing queue. It sends the event straight to the DLQ. It retries passing faults, such as throttling, for 24 hours first.
+
+So if the alarm fires soon after an email arrives, check that jmail-email's queue still exists, and that its policy allows the rule `ses-mail-route-to-jmail-{env}`. If the queue has a new address, run `make apply` so that the rule uses it.
+
+### Resending Events to jmail
+
+1. Fix the cause. The script stops at the first event that jmail's queue refuses.
+
+2. Run the script. It needs to read and delete on the DLQ, send to jmail-email's queue, and read its address from SSM:
+
+   ```bash
+   source .venv/bin/activate
+   AWS_PROFILE=ses-mail python3 scripts/resend_to_jmail.py --env test
+   ```
+
+   If `jmail_deployment` is not the same as the environment, add `--jmail-deployment` with its value.
+
+3. Check that the DLQ is empty. Both counts should be 0, though SQS can take a minute to catch up:
+
+   ```bash
+   DLQ_URL=$(AWS_PROFILE=ses-mail aws sqs get-queue-url \
+     --queue-name ses-mail-jmail-dlq-test --query QueueUrl --output text)
+   AWS_PROFILE=ses-mail aws sqs get-queue-attributes --queue-url "$DLQ_URL" \
+     --attribute-names ApproximateNumberOfMessages ApproximateNumberOfMessagesNotVisible \
+     --query Attributes
+   ```
+
+The script sends only the fields meant for jmail, straight to jmail's queue, and deletes each event once it is sent. It prints counts only. If it exits with an error, some events may still be on the DLQ:
+
+- Events it received but kept are hidden for 5 minutes. Wait that long before you run it again, or it may find nothing.
+- An "unreadable" event does not have exactly the fields that the router sends. It stays on the DLQ until you deal with it or it expires.
+
+Resending an event twice is harmless, as jmail recognises a repeat. Don't read the messages: they may hold addresses and subjects. Don't use SQS redrive either, as it could send jmail the subject and headers.
 
 ## OAuth Token Management
 
