@@ -17,17 +17,17 @@ def clean(value):
     return value.strip('"') if isinstance(value, str) else value
 
 
-def load_resources():
+def load_blocks(block_type):
     found = {}
     for path in sorted(MODULE_DIR.glob("*.tf")):
         with path.open() as handle:
-            for block in clean(hcl2.load(handle)).get("resource", []):
+            for block in clean(hcl2.load(handle)).get(block_type, []):
                 for kind, named in block.items():
                     found.setdefault(kind, {}).update(named)
     return found
 
 
-RESOURCES = load_resources()
+RESOURCES = load_blocks("resource")
 HANDLERS = ["gmail_forwarder", "bouncer", "jmap_deliverer", "event_keeper"]
 
 
