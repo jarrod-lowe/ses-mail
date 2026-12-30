@@ -11,6 +11,7 @@ This guide covers day-to-day operational tasks for managing the SES Mail system.
 - [Gmail Delivery Alarms](#gmail-delivery-alarms)
 - [Event Keeper Alarms](#event-keeper-alarms)
 - [jmail Delivery Alarms](#jmail-delivery-alarms)
+- [Raw Email Endpoint](#raw-email-endpoint)
 - [OAuth Token Management](#oauth-token-management)
 - [SMTP Credential Management](#smtp-credential-management)
 - [Outbound Email Monitoring](#outbound-email-monitoring)
@@ -130,7 +131,7 @@ There must be at least one action, not counting skipped ones.
 
 **Don't rely on `deliver-to-jmail` yet.** Events reach jmail's queue, but jmail doesn't store email yet, so keep `forward-to-gmail` on the same rule.
 
-**`jmail_deployment` needs jmail-email to be deployed first.** Terraform reads the queue's address from SSM, so `make plan` fails if that jmail environment doesn't exist or was removed. Set `jmail_deployment` to `null` to disconnect it.
+**`jmail_deployment` needs jmail-email to be deployed first.** Terraform reads the queue's address from SSM, so `make plan` fails if that jmail environment doesn't exist or was removed. Set `jmail_deployment` to `null` to disconnect it. That also removes the [raw email endpoint](#raw-email-endpoint), and jmail-email's own deployments then fail, as they read its address.
 
 Single action example:
 ```json
@@ -558,6 +559,34 @@ The script sends only the fields meant for jmail, straight to jmail's queue, and
 - An "unreadable" event does not have exactly the fields that the router sends. It stays on the DLQ until you deal with it or it expires.
 
 Resending an event twice is harmless, as jmail recognises a repeat. Don't read the messages: they hold recipient addresses.
+
+## Raw Email Endpoint
+
+jmail asks the [raw email endpoint](ARCHITECTURE.md#raw-email-endpoint) for a link to each email. It exists only where `jmail_deployment` is set.
+
+**No person can use this endpoint, and no other role can.** It lets in only jmail-email's role `jmail-email-{jmail_deployment}-receive`. Your own login gets a 403, even as an administrator, so that is not a sign of a fault.
+
+It has no alarm. If jmail reports that it can't fetch emails, look at the Lambda's log. It holds message IDs and outcomes, but no links or addresses:
+
+```bash
+AWS_PROFILE=ses-mail aws logs tail /aws/lambda/ses-mail-raw-email-link-test --since 1h
+```
+
+| `outcome` | Answer | Meaning | What to do |
+| --------- | ------ | ------- | ---------- |
+| `linked` | 200 | jmail got its link | Nothing |
+| `forbidden` | 403 | Another role asked. `callerRole` names it, or is `null` if the caller wasn't using a role | If jmail itself is refused, compare the name with the Lambda's `ALLOWED_ROLE_NAME`. They differ if jmail-email's function was renamed, or if `jmail_deployment` is wrong |
+| `invalidId` | 400 | The message ID was malformed. The log leaves it out | Look for the fault in jmail-email |
+| `notFound` | 404 | There is no such raw email. They are kept for 90 days | Check the age of the event that jmail was handling |
+| `unavailable` | 503 | S3 failed, or refused the Lambda. The log line has the error | For `AccessDenied`, check the Lambda's role. jmail asks again by itself |
+
+If a request isn't in that log, API Gateway refused it first. The access log shows it, with the caller's ARN if there was one:
+
+```bash
+AWS_PROFILE=ses-mail aws logs tail /aws/apigateway/ses-mail-raw-email-test --since 1h
+```
+
+A 403 there with nothing in the Lambda's log means that the request wasn't signed, or that the role has no permission to call the API. jmail-email's deployment gives its role that permission.
 
 ## OAuth Token Management
 

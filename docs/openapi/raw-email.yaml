@@ -1,0 +1,183 @@
+# What rdk reads when jmail-email runs `rdk fetch`. rdk refuses a document with oneOf or anyOf in it, so an answer
+# that can come from ses-mail or from AWS has only the schema of ses-mail's.
+openapi: 3.1.0
+info:
+  title: ses-mail raw email
+  version: "1"
+  summary: Gives a short-lived link to one raw email
+  description: |
+    jmail asks this API for each email that ses-mail tells it about. Nobody else can use it.
+
+    ses-mail publishes the API's address and ARN in SSM Parameter Store, under
+    `/published/{jmail environment}/ses-mail/raw-email/`, as `url` and `arn`.
+
+    AWS answers some requests itself, before they reach ses-mail. Those answers have another shape,
+    `{"message": "..."}`. **Go by `error.code`, and not by the status alone:** a 404 with no `error` means that the
+    path is wrong, and says nothing about an email.
+  contact:
+    # No email address, as this repository is public
+    name: ses-mail
+    url: https://github.com/jarrod-lowe/ses-mail
+  license:
+    name: Internal use only
+    url: https://github.com/jarrod-lowe/ses-mail/blob/main/README.md#license
+externalDocs:
+  description: How the endpoint works
+  url: https://github.com/jarrod-lowe/ses-mail/blob/main/docs/ARCHITECTURE.md#raw-email-endpoint
+servers:
+  - url: https://{api}.execute-api.{region}.amazonaws.com
+    description: AWS gives each environment's API an address of its own. Read it from SSM
+    variables:
+      api:
+        default: abcde12345
+        description: The API's ID. This one is made up
+      region:
+        default: ap-southeast-2
+        description: The AWS Region that ses-mail is in
+security:
+  - aws: []
+tags:
+  - name: raw email
+    description: Emails as SES received them
+paths:
+  /v1/emails/{id}/link:
+    get:
+      operationId: getRawEmailLink
+      tags: [raw email]
+      summary: Gives a link to one raw email
+      description: |
+        The link reads that one email, for anyone who holds it, for about 10 minutes. So use it at once, and don't log
+        or store it. Asking again gives a new link.
+
+        An email is kept for 90 days, and after that the answer is 404.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The SES message ID, which is `sesMessageId` in the event that ses-mail sends to jmail
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_-]+$
+            minLength: 1
+            maxLength: 128
+          example: 0f1e2d3c4b5a69788796a5b4c3d2e1f0abcdef01
+      responses:
+        "200":
+          description: The email is there, and this is a link to it
+          headers:
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Link" }
+              example:
+                url: https://example-bucket.s3.ap-southeast-2.amazonaws.com/emails/0f1e2d3c4b5a69788796a5b4c3d2e1f0abcdef01?X-Amz-Expires=600
+                expiresAt: "2026-12-30T02:10:00Z"
+        "400":
+          description: The ID is not one that SES makes. Asking again won't help
+          headers:
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: invalidId, message: This is not an SES message ID. } }
+        "403":
+          description: The caller is not the one role that may ask. AWS itself refuses, with no `error`, a request that is not signed, or whose role has no permission to call the API
+          headers:
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: forbidden, message: This role may not ask for raw emails. } }
+        "404":
+          description: There is no such email, so asking again won't help. With no `error`, the path is wrong
+          headers:
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: notFound, message: There is no raw email with this ID. } }
+        "429":
+          description: Too many requests at once. Try again later. AWS answers this itself
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GatewayError" }
+              example: { message: Too Many Requests }
+        "500":
+          description: ses-mail's function didn't run or gave no answer. Try again later. AWS answers this itself
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GatewayError" }
+              example: { message: Internal Server Error }
+        "503":
+          description: ses-mail can't tell if the email is there, or can't make a link. Try again later, also if there is no `error`
+          headers:
+            Cache-Control: { $ref: "#/components/headers/CacheControl" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: { code: unavailable, message: The raw email can't be reached now. Try again later. } }
+components:
+  securitySchemes:
+    aws:
+      type: http
+      scheme: aws4-hmac-sha256
+      description: |
+        AWS Signature Version 4, for the service `execute-api`. ses-mail lets in only the role of jmail-email's
+        function `receive`, in the jmail environment that ses-mail sends to.
+  headers:
+    CacheControl:
+      description: Always `no-store`, on ses-mail's own answers. No cache may keep a link
+      schema: { type: string, const: no-store }
+      example: no-store
+  schemas:
+    Link:
+      type: object
+      description: A link to one raw email
+      required: [url, expiresAt]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: Where to GET the email, as SES received it. The request needs no signature of its own
+          pattern: ^https://
+          maxLength: 8192
+          examples: ["https://example-bucket.s3.ap-southeast-2.amazonaws.com/emails/0f1e2d3c?X-Amz-Expires=600"]
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the link stops working, in UTC
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
+          minLength: 20
+          maxLength: 20
+          examples: ["2026-12-30T02:10:00Z"]
+    Error:
+      type: object
+      description: An answer of ses-mail's own that gives no link
+      required: [error]
+      properties:
+        error:
+          type: object
+          description: What went wrong
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: For a program to go by
+              enum: [invalidId, forbidden, notFound, unavailable]
+              examples: [notFound]
+            message:
+              type: string
+              description: For a person to read. It can change
+              minLength: 1
+              maxLength: 200
+              examples: [There is no raw email with this ID.]
+    GatewayError:
+      type: object
+      description: An answer that AWS gives itself
+      required: [message]
+      properties:
+        message:
+          type: string
+          description: AWS's own words
+          maxLength: 1000
+          examples: [Forbidden]

@@ -544,7 +544,7 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 - Lifecycle policy: Delete objects after 90 days
 - Note: Handler lambdas do NOT delete objects to prevent race conditions with multiple actions
 - Versioning: Disabled (not needed for temporary storage)
-- Public access: Blocked (bucket policy allows SES and Lambdas only)
+- Public access: Blocked (bucket policy allows SES and Lambdas only). jmail reads single emails through links from the [raw email endpoint](#raw-email-endpoint)
 
 **Object key format:**
 
@@ -817,6 +817,50 @@ Every step delivers "at least once", so an email can arrive in Gmail twice. This
 - It is always on, in both environments, and does not depend on jmail being deployed
 
 **Not built yet**: nothing reads what is stored. A command to send the events to jmail again is a later change.
+
+#### Raw Email Endpoint
+
+**Function:** `ses-mail-raw-email-link-{env}`, behind the HTTP API `ses-mail-raw-email-{env}`. Both exist only where `jmail_deployment` is set.
+
+**Purpose**: Give jmail a link to one raw email, so that jmail-email needs no permission on the bucket. The link can't be in the event, because it would expire while the event waits in a queue.
+
+**Configuration:**
+
+- Runtime: Python 3.12
+- Memory: 128 MB
+- Timeout: 10 seconds
+- Requests: 10 a second, with bursts of 20
+
+**The one call** is `GET /v1/emails/{id}/link`, where the ID is the SES message ID. The [OpenAPI document](openapi/raw-email.yaml) describes it in full.
+
+| Answer | Meaning |
+| ------ | ------- |
+| 200 | `url`, a link that reads that one email for 10 minutes, and `expiresAt` |
+| 400 | The ID is malformed |
+| 403 | The caller is not the one role that may ask |
+| 404, with the code `notFound` | There is no such email. Asking again won't help |
+| 503 | S3 or this Lambda has a fault. Ask again later |
+
+API Gateway can also answer by itself: 403, 404 (a wrong path), 429, 500 or 503. Those answers hold only a `message`, so a caller should go by `error.code`.
+
+**Who may ask**: only the role `jmail-email-{jmail_deployment}-receive`, in this account. There are two checks:
+
+1. API Gateway refuses a request that isn't signed by an AWS identity with permission to call the API.
+2. The Lambda refuses every role but that one, before it looks at anything else. HTTP APIs have no resource policy, so without this any role in the account with wide enough permissions could read the emails. If the role's name isn't set, everybody is refused.
+
+**Published addresses**: jmail-email finds the API through two SSM parameters, both plain strings. They are under the name of the jmail environment, not ses-mail's:
+
+- `/published/{jmail_deployment}/ses-mail/raw-email/url`: the API's address, with no slash at the end
+- `/published/{jmail_deployment}/ses-mail/raw-email/arn`: the API's ARN, for jmail-email's IAM policy
+
+**Behaviour:**
+
+- It searches the bucket for the exact key before it signs a link. S3 answers a plain request for a missing object with 403 unless the role may list, and that would look like a fault
+- If S3 refuses the Lambda, the answer is 503 and never 404. That is our own mistake, and jmail must not take it to mean that the email is missing
+- A link also stops working when the Lambda's own credentials expire. AWS doesn't tell the Lambda when that is, so in rare cases a link could end before `expiresAt`. Asking again gives a new one
+- Its role can read under `emails/`, and can write and delete nothing. A link can do no more than the role
+
+**Privacy**: anyone who holds a link can read that email until it expires. So the link is never logged, and the answer tells caches not to keep it. The Lambda's log holds the message ID and the outcome. The access log holds the caller's ARN, the route and the status, but not the ID.
 
 #### SMTP Credential Manager Lambda
 
@@ -1142,6 +1186,7 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
 - `/aws/lambda/ses-mail-gmail-forwarder-{env}`
 - `/aws/lambda/ses-mail-bouncer-{env}`
 - `/aws/lambda/ses-mail-event-keeper-{env}`
+- `/aws/lambda/ses-mail-raw-email-link-{env}` and `/aws/apigateway/ses-mail-raw-email-{env}` (access log), only where `jmail_deployment` is set
 - `/aws/lambda/ses-mail-credential-manager-{env}`
 - `/aws/pipes/ses-email-router-{env}`
 - `/aws/events/ses-mail-email-routing-{env}`

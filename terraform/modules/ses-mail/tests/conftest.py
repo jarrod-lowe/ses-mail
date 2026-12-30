@@ -17,6 +17,8 @@ MODULE_DIR = Path(__file__).resolve().parent.parent
 LAMBDA_DIR = MODULE_DIR / "lambda"
 
 LAMBDA_ENV = {
+    "ALLOWED_ACCOUNT_ID": "123456789012",
+    "ALLOWED_ROLE_NAME": "jmail-email-test-receive",
     "AWS_DEFAULT_REGION": "ap-southeast-2",
     "DYNAMODB_TABLE_NAME": "test-table",
     "EMAIL_BUCKET": "test-bucket",

@@ -151,7 +151,7 @@ variable "jmap_deployment" {
 }
 
 variable "jmail_deployment" {
-  description = "jmail environment that receives this environment's email (prod or test). If null, deliver-to-jmail actions are skipped."
+  description = "jmail environment that receives this environment's email (prod or test). It also turns on the endpoint that gives jmail raw emails. If null, there is no endpoint, and deliver-to-jmail actions are skipped."
   type        = string
   default     = null
 
