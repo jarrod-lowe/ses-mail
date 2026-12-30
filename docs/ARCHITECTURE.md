@@ -611,9 +611,9 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
 
 7. **jmail DLQ**: `ses-mail-jmail-dlq-{env}`, only where `jmail_deployment` is set
    - Source: EventBridge, when it cannot deliver an event to jmail-email's queue
-   - Message body: may be the router's full event, with the subject and headers, or only [the `jmail` block](#the-jmail-block)
+   - Message body: only [the `jmail` block](#the-jmail-block), so it holds recipient addresses but no subject or headers. This was seen in test on 2026-12-30, as AWS doesn't document it. The reason is in the message's `ERROR_CODE` attribute
    - Message retention: 14 days
-   - No source queue in ses-mail, so don't use SQS redrive. See [Resending Events to jmail](OPERATIONS.md#resending-events-to-jmail)
+   - No source queue in ses-mail. To send the events on, see [Resending Events to jmail](OPERATIONS.md#resending-events-to-jmail)
 
 **Common Configuration:**
 

@@ -531,7 +531,7 @@ So if the alarm fires soon after an email arrives, check that jmail-email's queu
 
 ### Resending Events to jmail
 
-1. Fix the cause. The script stops at the first event that jmail's queue refuses.
+1. Fix the cause. The script won't tell you if the queue's policy is still wrong: it sends with your own permissions, not the rule's. So check afterwards that new email doesn't add to the DLQ.
 
 2. Run the script. It needs to read and delete on the DLQ, send to jmail-email's queue, and read its address from SSM:
 
@@ -552,12 +552,12 @@ So if the alarm fires soon after an email arrives, check that jmail-email's queu
      --query Attributes
    ```
 
-The script sends only the fields meant for jmail, straight to jmail's queue, and deletes each event once it is sent. It prints counts only. If it exits with an error, some events may still be on the DLQ:
+The script sends only the fields meant for jmail, straight to jmail's queue, and deletes each event once it is sent. It prints counts only. It stops at the first event that it isn't allowed to send. If it exits with an error, some events may still be on the DLQ:
 
 - Events it received but kept are hidden for 5 minutes. Wait that long before you run it again, or it may find nothing.
 - An "unreadable" event does not have exactly the fields that the router sends. It stays on the DLQ until you deal with it or it expires.
 
-Resending an event twice is harmless, as jmail recognises a repeat. Don't read the messages: they may hold addresses and subjects. Don't use SQS redrive either, as it could send jmail the subject and headers.
+Resending an event twice is harmless, as jmail recognises a repeat. Don't read the messages: they hold recipient addresses.
 
 ## OAuth Token Management
 

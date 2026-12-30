@@ -4,13 +4,14 @@ Send jmail the events that EventBridge could not deliver to it.
 
 EventBridge puts those events on ses-mail's jmail dead letter queue (DLQ). This
 script sends each one straight to jmail-email's queue, then deletes it from the
-DLQ. Fix the cause first: the script stops at the first event that is refused.
+DLQ. Fix the cause first. It sends with your permissions, not those of the
+EventBridge rule, so a successful run does not prove that the cause is fixed.
 
 It never uses the event bus, as that would reach the event keeper and Gmail too.
 Sending an event twice is harmless, as jmail recognises a repeat.
 
-PRIVACY: only counts and AWS error codes are printed. The events may hold
-addresses and subjects. Only the block of fields meant for jmail is sent.
+PRIVACY: only counts and AWS error codes are printed, as the events hold
+addresses. Only the block of fields meant for jmail is sent.
 
 Usage:
     AWS_PROFILE=ses-mail python3 scripts/resend_to_jmail.py --env test
@@ -72,7 +73,8 @@ def read_block(body: str) -> Optional[Dict[str, Any]]:
     """
     Return the jmail block from a DLQ message, or None if it has none.
 
-    The body may be the router's full event or only the block, so accept both.
+    EventBridge writes only the block. AWS doesn't document that, so the router's
+    full event is accepted too.
     """
     try:
         value = json.loads(body)
