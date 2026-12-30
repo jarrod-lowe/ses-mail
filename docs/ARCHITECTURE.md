@@ -710,7 +710,7 @@ It has the [fields that the event keeper stores](#event-keeper-lambda), with two
 - `recipients` lists only the addresses whose rule asks for jmail. The event keeper stores every recipient.
 - A missing field is `null`. It does not fail, as that would hold up the email's other actions. jmail must refuse such an event.
 
-The [jmail rule](#eventbridge-event-bus) passes the block, and nothing else, to jmail-email's queue. jmail doesn't store email yet, so an address whose only action is `deliver-to-jmail` is not delivered anywhere, even with `jmail_deployment` set.
+The [jmail rule](#eventbridge-event-bus) passes the block, and nothing else, to jmail-email's queue. jmail stores email in test, but it isn't finished, so don't make `deliver-to-jmail` an address's only action yet.
 
 #### Gmail Forwarder Lambda
 
