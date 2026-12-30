@@ -129,7 +129,7 @@ The `actions` attribute is a list of action objects. Each action has:
 
 There must be at least one action, not counting skipped ones.
 
-**Don't rely on `deliver-to-jmail` yet.** Events reach jmail's queue, but jmail doesn't store email yet, so keep `forward-to-gmail` on the same rule.
+**Don't rely on `deliver-to-jmail` yet.** jmail stores email only in test, and it isn't finished, so keep `forward-to-gmail` on the same rule.
 
 **`jmail_deployment` needs jmail-email to be deployed first.** Terraform reads the queue's address from SSM, so `make plan` fails if that jmail environment doesn't exist or was removed. Set `jmail_deployment` to `null` to disconnect it. That also removes the [raw email endpoint](#raw-email-endpoint), and jmail-email's own deployments then fail, as they read its address.
 
@@ -563,8 +563,6 @@ Resending an event twice is harmless, as jmail recognises a repeat. Don't read t
 ### Refilling jmail
 
 `scripts/refill_jmail.py` sends jmail the events of the last 1 to 90 days again, from what the [event keeper](ARCHITECTURE.md#event-keeper-lambda) stored. Use it if jmail lost email, or for email that arrived before its address had a `deliver-to-jmail` rule. **It does not touch Gmail**: it sends straight to jmail's queue.
-
-> **Don't use `--send` yet.** jmail can't store email until a later change to jmail-email. Counting is safe at any time.
 
 1. Count first. This sends nothing:
 
