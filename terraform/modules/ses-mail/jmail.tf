@@ -35,7 +35,7 @@ resource "aws_cloudwatch_event_rule" "jmail" {
     Name        = "ses-mail-route-to-jmail-${var.environment}"
     Environment = var.environment
     Service     = "ses-mail"
-    Purpose     = "Route deliver-to-jmail actions to jmail-email's queue"
+    Purpose     = "Route deliver-to-jmail actions to the jmail-email queue"
   }
 }
 

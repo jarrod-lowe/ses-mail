@@ -1,6 +1,7 @@
 """The rule to jmail's queue: only the jmail block may leave, and only where jmail is on."""
 
 import json
+import re
 
 from test_event_keeper_infrastructure import load_policy_documents
 from test_infrastructure_loss import RESOURCES, load_blocks
@@ -23,6 +24,12 @@ def test_rule_matches_only_email_whose_rule_asks_for_jmail():
     assert "Email Routing Decision" in pattern
     assert "deliver-to-jmail" in pattern
     assert "forward-to-gmail" not in pattern
+
+
+def test_tags_hold_only_characters_that_aws_accepts():
+    """EventBridge refuses the rule otherwise, and a plan doesn't show it."""
+    for value in RULE["tags"].values():
+        assert re.fullmatch(r"[\w .:/=+@-]*", re.sub(r"\$\{.*?\}", "", value)), value
 
 
 def test_only_the_jmail_block_is_passed_on():
