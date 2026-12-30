@@ -609,6 +609,12 @@ There are no alarms on the ratio of our own `OutboundBounce`/`OutboundComplaint`
    - Max receive count: 5, so an event that keeps failing reaches the DLQ after about 15 minutes
    - DLQ: `ses-mail-event-keeper-dlq-{env}`. EventBridge also writes here if it cannot reach the queue
 
+7. **jmail DLQ**: `ses-mail-jmail-dlq-{env}`, only where `jmail_deployment` is set
+   - Source: EventBridge, when it cannot deliver an event to jmail-email's queue
+   - Message body: only [the `jmail` block](#the-jmail-block), so it holds recipient addresses but no subject or headers. This was seen in test on 2026-12-30, as AWS doesn't document it. The reason is in the message's `ERROR_CODE` attribute
+   - Message retention: 14 days
+   - No source queue in ses-mail. To send the events on, see [Resending Events to jmail](OPERATIONS.md#resending-events-to-jmail)
+
 **Common Configuration:**
 
 - Long polling enabled (20s wait time)
@@ -1007,7 +1013,8 @@ Entity types stored in same table using generic PK/SK:
 
    - It passes on only [the `jmail` block](#the-jmail-block) (`$.detail.jmail`), because the rest of the event holds the subject and headers.
    - The target has no IAM role. jmail-email's queue policy decides what gets in, and it names this rule and bus, so do not rename them.
-   - EventBridge retries for 24 hours (up to 185 attempts). There is no DLQ or alarm yet. An event that is not delivered is lost to jmail, but its fields are still stored by the [event keeper](#event-keeper-lambda).
+   - EventBridge retries passing faults for 24 hours (up to 185 attempts), then writes the event to `ses-mail-jmail-dlq-{env}`. It does not retry a permission refusal or a missing queue: those events go straight to the DLQ. A queue policy allows this for this rule only.
+   - Events on the DLQ raise an alarm, and [a script sends them to jmail again](OPERATIONS.md#resending-events-to-jmail).
 
 **Logging:**
 
@@ -1124,6 +1131,10 @@ Alarms, the dashboard and custom metrics are optional, controlled by `monitoring
 8. **Event Keeper Alarms** (see [Event Keeper Alarms](OPERATIONS.md#event-keeper-alarms) for what to do):
    - `ses-mail-event-keeper-dlq-messages-{env}` and `ses-mail-event-keeper-dlq-expiry-{env}`: an event could not be stored
    - `ses-mail-event-keeper-rule-failed-invocations-{env}` and `ses-mail-event-keeper-rule-dlq-failures-{env}`: EventBridge could not hand an event over
+
+9. **jmail Delivery Alarms**, only where `jmail_deployment` is set (see [jmail Delivery Alarms](OPERATIONS.md#jmail-delivery-alarms) for what to do):
+   - `ses-mail-jmail-dlq-messages-{env}` and `ses-mail-jmail-dlq-expiry-{env}`: an event did not reach jmail-email's queue
+   - `ses-mail-jmail-rule-dlq-failures-{env}`: EventBridge could not write to the jmail DLQ either
 
 **Log Groups:**
 
